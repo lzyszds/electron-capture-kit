@@ -1,0 +1,7 @@
+{
+  "name": "electron-capture-kit-native",
+  "version": "0.1.0",
+  "main": "index.js",
+  "gypfile": true,
+  "private": true
+}

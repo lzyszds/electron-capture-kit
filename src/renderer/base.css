@@ -1,0 +1,60 @@
+@import "tailwindcss";
+
+@theme {
+  --color-desk: var(--eck-desk);
+  --color-sheet: var(--eck-sheet);
+  --color-wash: var(--eck-wash);
+  --color-glass-strong: var(--eck-glass-strong);
+  --color-line: var(--eck-line);
+  --color-ink: var(--eck-ink);
+  --color-ink-muted: var(--eck-ink-muted);
+  --color-cobalt: var(--eck-cobalt);
+  --color-cobalt-wash: var(--eck-cobalt-wash);
+  --color-jade: var(--eck-jade);
+  --color-danger: var(--eck-danger);
+}
+
+:root {
+  --eck-desk: #f3f5f9;
+  --eck-sheet: #ffffff;
+  --eck-wash: #eef1f7;
+  --eck-glass-strong: rgba(255, 255, 255, 0.88);
+  --eck-line: rgba(20, 24, 36, 0.1);
+  --eck-ink: #141518;
+  --eck-ink-muted: #5a6275;
+  --eck-cobalt: #3b5bd9;
+  --eck-cobalt-wash: rgba(59, 91, 217, 0.1);
+  --eck-jade: #16a34a;
+  --eck-danger: #e11d48;
+}
+
+html.dark {
+  --eck-desk: #11131a;
+  --eck-sheet: #191c25;
+  --eck-wash: #232734;
+  --eck-glass-strong: rgba(26, 29, 39, 0.9);
+  --eck-line: rgba(255, 255, 255, 0.12);
+  --eck-ink: #f4f4f5;
+  --eck-ink-muted: #a1a1aa;
+  --eck-cobalt: #638cff;
+  --eck-cobalt-wash: rgba(99, 140, 255, 0.18);
+  --eck-jade: #4ade80;
+  --eck-danger: #fb7185;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
