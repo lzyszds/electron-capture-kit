@@ -7,7 +7,7 @@ registerCaptureProtocol()
 app.whenReady().then(() => {
   const capture = createScreenCapture({
     appName: 'CaptureKit Demo',
-    getTheme: () => 'glass',
+    theme: 'system',
     onCapture: ({ png, destination }) => {
       console.log(`[demo] captured ${png.length} bytes -> ${destination}`)
       // 返回 false 让库自动写入系统剪贴板

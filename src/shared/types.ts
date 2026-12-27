@@ -1,6 +1,22 @@
 export type CaptureDestination = 'screenshot' | 'translate' | (string & {})
 
-export type CaptureAppTheme = 'glass' | 'macaron' | 'tiangong-night' | 'tiangong-jade' | 'dark'
+export type CaptureThemeMode = 'light' | 'dark' | 'system'
+
+export interface CaptureThemeObject {
+  mode?: CaptureThemeMode
+  /** 快速替换主题强调色（选区边框、滑块、主按钮、扫描线等） */
+  accentColor?: string
+  /** 深度自定义 CSS 变量（键名需以 -- 开头，例如 --cap-shell-bg、--cap-cta-bg） */
+  cssVars?: Record<string, string>
+}
+
+export type CaptureThemeConfig = CaptureThemeMode | CaptureThemeObject
+
+export interface ResolvedCaptureTheme {
+  mode: 'light' | 'dark'
+  accentColor?: string
+  cssVars?: Record<string, string>
+}
 
 export type InlineTranslateTarget = 'zh' | 'en' | 'ja' | 'ko'
 
@@ -62,7 +78,7 @@ export interface CaptureOverlaySession {
   imageHeight: number
   shotUrl: string
   windows?: CaptureWindowRect[]
-  appTheme?: CaptureAppTheme
+  theme?: ResolvedCaptureTheme
   hideMainWindow?: boolean
   canHideMainWindow?: boolean
   ocrEnabled?: boolean
@@ -147,7 +163,7 @@ export interface RecordingPreviewMeta {
   sizeBytes: number
   pendingGifEncoding?: boolean
   frameCount?: number
-  appTheme: CaptureAppTheme
+  theme: ResolvedCaptureTheme
 }
 
 export interface CaptureSettingsStore {
@@ -175,9 +191,14 @@ export interface CaptureKitOptions {
    */
   nativeAddonPath?: string
   /**
-   * 动态读取当前主题（每次唤起截图或录屏预览窗时调用）。
+   * 静态主题配置（默认 'light'）。若需随宿主状态动态切换，请使用 getTheme。
    */
-  getTheme?: () => CaptureAppTheme
+  theme?: CaptureThemeConfig
+  /**
+   * 动态读取当前主题（每次唤起截图或录屏预览窗时调用）。
+   * 支持返回 'light' | 'dark' | 'system'，或 { mode, accentColor, cssVars }。
+   */
+  getTheme?: () => CaptureThemeConfig
   /**
    * 截图样式设置（圆角/阴影）持久化接口；不传则使用内置内存状态。
    */

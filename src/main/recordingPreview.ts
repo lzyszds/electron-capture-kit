@@ -9,16 +9,16 @@ import {
   setCaptureRecordingMedia,
 } from './protocol'
 import type {
-  CaptureAppTheme,
   CaptureRect,
   OpenRecordingPreviewGifJobPayload,
   OpenRecordingPreviewPayload,
   RecordingMediaFormat,
   RecordingPreviewMeta,
+  ResolvedCaptureTheme,
 } from '../shared/types'
 
 export interface RecordingPreviewDeps {
-  getAppTheme: () => CaptureAppTheme
+  getTheme: () => ResolvedCaptureTheme
   preloadPath: string
   previewHtmlPath: string
 }
@@ -198,7 +198,7 @@ export function openRecordingPreviewWindow(
     height: Math.max(1, Math.round(payload.height)),
     durationMs: Math.max(0, Math.round(payload.durationMs)),
     sizeBytes: buffer.length,
-    appTheme: deps.getAppTheme(),
+    theme: deps.getTheme(),
   }
   spawnPreviewWindow(meta, deps, payload.displayBounds)
 }
@@ -232,7 +232,7 @@ export function openRecordingPreviewGifJobWindow(
     sizeBytes: 0,
     pendingGifEncoding: true,
     frameCount: payload.frames.length,
-    appTheme: deps.getAppTheme(),
+    theme: deps.getTheme(),
   }
   spawnPreviewWindow(meta, deps, payload.displayBounds)
 }

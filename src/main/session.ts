@@ -17,13 +17,13 @@ import {
   setCaptureProtocolSession,
 } from './protocol'
 import type {
-  CaptureAppTheme,
   CaptureDestination,
   CaptureOverlaySession,
   CapturePhase,
   CaptureResult,
   CaptureWindowRect,
   DisplayShot,
+  ResolvedCaptureTheme,
 } from '../shared/types'
 
 export interface CaptureSessionDeps {
@@ -41,7 +41,7 @@ export interface CaptureSessionDeps {
   prepareNonActivatingPanel?: (handle: Buffer) => void
   showNonActivatingPanel?: (handle: Buffer) => void
   listVisibleWindows?: () => CaptureWindowRect[]
-  getAppTheme?: () => CaptureAppTheme
+  getTheme?: () => ResolvedCaptureTheme
   onCapture?: (result: CaptureResult) => boolean | void | Promise<boolean | void>
   onCancel?: (reason: string) => void
   logger?: (...args: unknown[]) => void
@@ -337,7 +337,7 @@ export class CaptureSessionController {
       imageHeight: active.shot.imageHeight,
       shotUrl: `${scheme}://${active.id}/${active.shot.displayId}.png${revSuffix}`,
       windows: active.windows,
-      appTheme: this.deps.getAppTheme?.() ?? 'glass',
+      theme: this.deps.getTheme?.() ?? { mode: 'light' },
       hideMainWindow: Boolean(this.deps.getHideMainWindow?.()),
       canHideMainWindow: Boolean(this.deps.getMainWindow),
       ocrEnabled: Boolean(this.deps.ocrEnabled),

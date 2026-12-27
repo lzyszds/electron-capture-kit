@@ -823,8 +823,8 @@ export default function CaptureOverlay() {
         return
       }
       // 每次唤起截图时实时同步主应用皮肤（毛玻璃 / 马卡龙），避免常驻窗口沿用旧主题
-      if (payload.appTheme) {
-        applyCaptureTheme(payload.appTheme)
+      if (payload.theme) {
+        applyCaptureTheme(payload.theme)
       }
       if (typeof payload.hideMainWindow === 'boolean') {
         setHideMainWindow(payload.hideMainWindow)

@@ -34,7 +34,7 @@ registerCaptureProtocol()
 app.whenReady().then(() => {
   // 2. 初始化截图套件
   const capture = createScreenCapture({
-    getTheme: () => 'glass', // 'glass' | 'macaron' | 'dark'
+    theme: 'light', // 'light' | 'dark' | 'system'，也支持 { mode, accentColor, cssVars }
     onCapture: ({ png, destination }) => {
       // 返回 true 表示自行处理；不返回或返回 false 时，destination === 'screenshot' 会自动写入系统剪贴板
       console.log('captured bytes:', png.length, 'destination:', destination)
@@ -61,7 +61,8 @@ app.whenReady().then(() => {
 | `appName` | `string` | macOS 权限引导弹窗中显示的应用名称，默认取 `app.getName()` |
 | `useNonActivatingPanel` | `boolean` | macOS 是否启用无感面板原生增强，默认 `true`（如需上架 Mac App Store 请设为 `false`） |
 | `nativeAddonPath` | `string` | 自定义 `nonactivating.node` 路径（如 `electron-builder` 的 `extraResources` 目录） |
-| `getTheme` | `() => 'glass' \| 'macaron' \| 'tiangong-night' \| 'tiangong-jade' \| 'dark'` | 动态返回当前界面主题 |
+| `theme` | `'light' \| 'dark' \| 'system' \| { mode?, accentColor?, cssVars? }` | 静态主题配置，默认 `'light'`；可传 `accentColor` 一键换主色或 `cssVars` 深度自定义 CSS 变量 |
+| `getTheme` | `() => CaptureThemeConfig` | 动态返回当前主题（每次唤起截图或录屏预览窗时调用，优先级高于 `theme`） |
 | `getMainWindow` | `() => BrowserWindow \| null` | 提供宿主主窗口后，顶部栏自动开启「隐藏主窗」实时切换与无闪烁重抓底图 |
 | `getHideMainWindow` / `setHideMainWindow` | `() => boolean` / `(v: boolean) => void` | 持久化「截图时隐藏主窗口」偏好 |
 | `settingsStore` | `{ get, set }` | 持久化圆角与阴影样式配置；不传时使用内存状态 |

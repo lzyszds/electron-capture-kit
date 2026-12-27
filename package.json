@@ -1,6 +1,6 @@
 {
   "name": "electron-capture-kit",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Production-grade Electron screen capture, annotation, pin-to-screen, scrolling screenshot, and region video/GIF recording toolkit.",
   "main": "dist/main/index.js",
   "types": "dist/main/index.d.ts",
@@ -45,7 +45,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/lzyszds/electron-capture-kit.git"
+    "url": "git+https://github.com/lzyszds/electron-capture-kit.git"
   },
   "homepage": "https://github.com/lzyszds/electron-capture-kit#readme",
   "bugs": {

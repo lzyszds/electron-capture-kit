@@ -1,6 +1,5 @@
 /*
- * 截图覆盖层专属样式：同心胶囊一体式工具栏（毛玻璃 / 马卡龙 / 暗黑三主题自适应）。
- * 放在 capture 模块目录内，不污染公共 UI 组件库。
+ * 截图覆盖层样式：同心胶囊一体式工具栏（默认浅色毛玻璃 + dark 暗黑模式，支持 CSS 变量自定义）。
  */
 
 @property --cap-ocr-angle {
@@ -9,12 +8,12 @@
   inherits: false;
 }
 
-.cap-root {
+:root {
   --cap-ease: cubic-bezier(0.16, 1, 0.3, 1);
   --cap-spring: cubic-bezier(0.34, 1.48, 0.64, 1);
   --cap-flow: cubic-bezier(0.22, 1, 0.36, 1);
 
-  /* Theme 1: 毛玻璃 (Frosted Glass) */
+  /* 默认浅色主题（Light） */
   --cap-shell-bg: rgba(255, 255, 255, 0.86);
   --cap-sub-bg: linear-gradient(90deg, rgba(238, 243, 255, 0.82) 0%, rgba(240, 251, 249, 0.76) 100%);
   --cap-shell-shadow:
@@ -52,130 +51,14 @@
   --cap-ocr-tr-bg: #ffffff;
   --cap-ocr-tr-ink: #141824;
   --cap-ring-grad: conic-gradient(from var(--cap-ocr-angle), transparent 0%, #3b6cf5 18%, #2dd4bf 35%, #8b5cf6 52%, transparent 72%);
+}
+
+.cap-root {
   color: var(--cap-ink);
 }
 
-/* Theme 2: 马卡龙 (Tactile Macaron) */
-html[data-app-theme="macaron"] .cap-root {
-  --cap-shell-bg: #ffffff;
-  --cap-sub-bg: #f6f4ee;
-  --cap-shell-shadow:
-    0 0 0 1px rgba(20, 21, 24, 0.08),
-    0 18px 36px -10px rgba(20, 21, 24, 0.14),
-    0 4px 10px -2px rgba(20, 21, 24, 0.06),
-    inset 0 1px 0 rgba(255, 255, 255, 1);
-  --cap-hairline: rgba(20, 21, 24, 0.08);
-  --cap-ink: #141518;
-  --cap-ink-sec: #64635e;
-  --cap-accent: #141518;
-  --cap-pill-bg: #ffffff;
-  --cap-pill-shadow: 0 2px 5px rgba(20, 21, 24, 0.1), 0 0 0 0.5px rgba(20, 21, 24, 0.08);
-  --cap-well-bg: #eae8e1;
-  --cap-well-inset: inset 0 1.5px 2.5px rgba(20, 21, 24, 0.075);
-  --cap-well-hover: #ffffff;
-  --cap-hover-bg: rgba(20, 21, 24, 0.055);
-  --cap-tag-bg: #fde68a;
-  --cap-tag-ink: #141518;
-  --cap-cta-bg: #141518;
-  --cap-cta-ink: #faf9f5;
-  --cap-cta-shadow: 0 3px 10px rgba(20, 21, 24, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.16);
-  --cap-range-track: #ddd9ce;
-  --cap-range-thumb-bg: #ffffff;
-  --cap-range-thumb-ring: rgba(20, 21, 24, 0.28);
-  --cap-swatch-ring-in: #f6f4ee;
-  --cap-swatch-ring-out: #141518;
-  --cap-danger: #e11d48;
-  --cap-scan-line: #141518;
-  --cap-scan-glow: rgba(245, 158, 11, 0.36);
-  --cap-grid-dot: rgba(20, 21, 24, 0.38);
-  --cap-ocr-box-bg: rgba(253, 230, 138, 0.4);
-  --cap-ocr-box-hover: rgba(187, 247, 208, 0.58);
-  --cap-ocr-box-border: rgba(20, 21, 24, 0.26);
-  --cap-ocr-tr-bg: #fffcf4;
-  --cap-ocr-tr-ink: #141518;
-  --cap-ring-grad: conic-gradient(from var(--cap-ocr-angle), transparent 0%, #f59e0b 18%, #34d399 36%, #f472b6 54%, transparent 74%);
-}
-
-/* Theme 3a: 云宫 · 九霄玄墨 (Tiangong Night) */
-html[data-app-theme="tiangong-night"] .cap-root {
-  --cap-shell-bg: rgba(12, 17, 32, 0.88);
-  --cap-sub-bg: linear-gradient(90deg, rgba(16, 46, 40, 0.78) 0%, rgba(13, 19, 36, 0.86) 100%);
-  --cap-shell-shadow:
-    0 0 0 1px rgba(243, 201, 105, 0.24),
-    0 20px 44px -14px rgba(0, 0, 0, 0.72),
-    inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  --cap-hairline: rgba(243, 201, 105, 0.18);
-  --cap-ink: #f1f5f9;
-  --cap-ink-sec: #94a3b8;
-  --cap-accent: #38f2b8;
-  --cap-pill-bg: #111930;
-  --cap-pill-shadow: 0 2px 8px rgba(0, 0, 0, 0.4), 0 0 0 0.5px rgba(56, 242, 184, 0.28);
-  --cap-well-bg: rgba(56, 242, 184, 0.1);
-  --cap-well-inset: inset 0 1px 2px rgba(0, 0, 0, 0.35);
-  --cap-well-hover: rgba(17, 25, 48, 0.92);
-  --cap-hover-bg: rgba(56, 242, 184, 0.12);
-  --cap-tag-bg: rgba(243, 201, 105, 0.16);
-  --cap-tag-ink: #f3c969;
-  --cap-cta-bg: linear-gradient(135deg, #38f2b8 0%, #10b981 100%);
-  --cap-cta-ink: #04140e;
-  --cap-cta-shadow: 0 6px 16px -4px rgba(56, 242, 184, 0.45);
-  --cap-range-track: rgba(243, 201, 105, 0.22);
-  --cap-range-thumb-bg: #f1f5f9;
-  --cap-range-thumb-ring: rgba(56, 242, 184, 0.42);
-  --cap-swatch-ring-in: #0d1324;
-  --cap-swatch-ring-out: #38f2b8;
-  --cap-danger: #f87171;
-  --cap-scan-line: #38f2b8;
-  --cap-scan-glow: rgba(56, 242, 184, 0.52);
-  --cap-grid-dot: rgba(243, 201, 105, 0.42);
-  --cap-ocr-box-bg: rgba(56, 242, 184, 0.16);
-  --cap-ocr-box-hover: rgba(243, 201, 105, 0.24);
-  --cap-ocr-box-border: rgba(56, 242, 184, 0.45);
-  --cap-ocr-tr-bg: #0b1120;
-  --cap-ocr-tr-ink: #f1f5f9;
-}
-
-/* Theme 3b: 云宫 · 玉宇云白 (Tiangong Jade) */
-html[data-app-theme="tiangong-jade"] .cap-root {
-  --cap-shell-bg: rgba(255, 255, 255, 0.88);
-  --cap-sub-bg: linear-gradient(90deg, rgba(242, 253, 248, 0.9) 0%, rgba(231, 250, 241, 0.88) 100%);
-  --cap-shell-shadow:
-    0 0 0 1px rgba(16, 185, 129, 0.22),
-    0 18px 38px -12px rgba(15, 76, 58, 0.18),
-    inset 0 1px 0 #ffffff;
-  --cap-hairline: rgba(16, 185, 129, 0.16);
-  --cap-ink: #162420;
-  --cap-ink-sec: #4b635b;
-  --cap-accent: #059669;
-  --cap-pill-bg: #ffffff;
-  --cap-pill-shadow: 0 2px 6px rgba(15, 76, 58, 0.14), 0 0 0 0.5px rgba(16, 185, 129, 0.18);
-  --cap-well-bg: rgba(16, 185, 129, 0.08);
-  --cap-well-inset: inset 0 1px 1.5px rgba(15, 76, 58, 0.06);
-  --cap-well-hover: #ffffff;
-  --cap-hover-bg: rgba(16, 185, 129, 0.1);
-  --cap-tag-bg: rgba(217, 155, 42, 0.14);
-  --cap-tag-ink: #c98a1c;
-  --cap-cta-bg: linear-gradient(135deg, #059669 0%, #10b981 100%);
-  --cap-cta-ink: #ffffff;
-  --cap-cta-shadow: 0 5px 14px -4px rgba(5, 150, 105, 0.38);
-  --cap-range-track: rgba(16, 185, 129, 0.22);
-  --cap-range-thumb-bg: #ffffff;
-  --cap-range-thumb-ring: rgba(5, 150, 105, 0.35);
-  --cap-swatch-ring-in: #ffffff;
-  --cap-swatch-ring-out: #059669;
-  --cap-danger: #d1453b;
-  --cap-scan-line: #059669;
-  --cap-scan-glow: rgba(16, 185, 129, 0.45);
-  --cap-grid-dot: rgba(5, 150, 105, 0.42);
-  --cap-ocr-box-bg: rgba(16, 185, 129, 0.14);
-  --cap-ocr-box-hover: rgba(217, 155, 42, 0.22);
-  --cap-ocr-box-border: rgba(5, 150, 105, 0.42);
-  --cap-ocr-tr-bg: #fafffc;
-  --cap-ocr-tr-ink: #162420;
-}
-
-/* Theme 3: 暗黑 */
-html.dark .cap-root {
+/* 暗黑主题（Dark） */
+html.dark {
   --cap-shell-bg: rgba(26, 28, 35, 0.92);
   --cap-sub-bg: rgba(34, 37, 47, 0.92);
   --cap-shell-shadow:

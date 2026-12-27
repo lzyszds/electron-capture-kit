@@ -274,8 +274,8 @@ export default function RecordingPreviewWindow() {
   useEffect(() => {
     const bridge = getCaptureBridge()
     const off = bridge.onRecordingPreviewData((payload) => {
-      if (payload.appTheme) {
-        applyCaptureTheme(payload.appTheme)
+      if (payload.theme) {
+        applyCaptureTheme(payload.theme)
       }
       setMeta(payload)
       setSavedFile(null)

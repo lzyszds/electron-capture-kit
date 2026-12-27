@@ -1,4 +1,4 @@
-import type { CaptureAppTheme, ElectronCaptureBridge } from '../shared/types'
+import type { ElectronCaptureBridge, ResolvedCaptureTheme } from '../shared/types'
 
 declare global {
   interface Window {
@@ -14,17 +14,42 @@ export function getCaptureBridge(): ElectronCaptureBridge {
   return api
 }
 
-export function applyCaptureTheme(theme?: CaptureAppTheme): void {
+const appliedCustomVarNames = new Set<string>()
+
+export function applyCaptureTheme(theme?: ResolvedCaptureTheme): void {
   const root = document.documentElement
-  root.classList.remove('dark')
-  if (theme === 'dark') {
+  for (const key of appliedCustomVarNames) {
+    root.style.removeProperty(key)
+  }
+  appliedCustomVarNames.clear()
+
+  if (theme?.mode === 'dark') {
     root.classList.add('dark')
-    root.setAttribute('data-app-theme', 'glass')
-    return
+  } else {
+    root.classList.remove('dark')
   }
-  if (theme === 'macaron' || theme === 'tiangong-night' || theme === 'tiangong-jade') {
-    root.setAttribute('data-app-theme', theme)
-    return
+
+  const setVar = (name: string, value: string) => {
+    root.style.setProperty(name, value)
+    appliedCustomVarNames.add(name)
   }
-  root.setAttribute('data-app-theme', 'glass')
+
+  if (theme?.accentColor) {
+    const accent = theme.accentColor.trim()
+    if (accent) {
+      setVar('--cap-accent', accent)
+      setVar('--cap-cta-bg', accent)
+      setVar('--cap-swatch-ring-out', accent)
+      setVar('--cap-scan-line', accent)
+      setVar('--eck-cobalt', accent)
+    }
+  }
+
+  if (theme?.cssVars) {
+    for (const [key, value] of Object.entries(theme.cssVars)) {
+      if (key.startsWith('--') && typeof value === 'string') {
+        setVar(key, value)
+      }
+    }
+  }
 }

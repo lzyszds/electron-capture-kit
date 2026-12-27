@@ -1,5 +1,5 @@
 import path from 'node:path'
-import { app } from 'electron'
+import { app, nativeTheme } from 'electron'
 import { registerCaptureIpc } from './ipc'
 import { loadNativeCaptureAddon } from './nativeBridge'
 import { closeAllPinnedCaptureWindows, openPinnedCaptureWindow, type PinCapturePayload } from './pin'
@@ -15,6 +15,8 @@ import type {
   CaptureKitOptions,
   CaptureSettingsStore,
   CaptureStyleSettings,
+  CaptureThemeConfig,
+  ResolvedCaptureTheme,
 } from '../shared/types'
 
 export { registerCaptureProtocol, DEFAULT_CAPTURE_PROTOCOL_SCHEME }
@@ -61,6 +63,22 @@ function createMemorySettingsStore(): CaptureSettingsStore {
   }
 }
 
+function resolveThemeConfig(input?: CaptureThemeConfig): ResolvedCaptureTheme {
+  const resolveMode = (mode?: string): 'light' | 'dark' => {
+    if (mode === 'dark') return 'dark'
+    if (mode === 'system') return nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
+    return 'light'
+  }
+  if (!input || typeof input === 'string') {
+    return { mode: resolveMode(input) }
+  }
+  return {
+    mode: resolveMode(input.mode),
+    accentColor: input.accentColor,
+    cssVars: input.cssVars,
+  }
+}
+
 /**
  * 在 app.whenReady() 之后初始化截图工具套件。
  * 自动注册自定义内存协议、IPC 通道、预热遮罩窗与退出清理钩子。
@@ -77,6 +95,8 @@ export function createScreenCapture(options: CaptureKitOptions = {}): ScreenCapt
   const useNative = options.useNonActivatingPanel !== false
   const addon = useNative ? loadNativeCaptureAddon(options.nativeAddonPath) : null
   const settingsStore = options.settingsStore ?? createMemorySettingsStore()
+  const readTheme = (): ResolvedCaptureTheme =>
+    resolveThemeConfig(options.getTheme ? options.getTheme() : options.theme)
   let memoryHideMainWindow = false
   const getHideMainWindow = options.getHideMainWindow ?? (() => memoryHideMainWindow)
   const setHideMainWindow =
@@ -100,7 +120,7 @@ export function createScreenCapture(options: CaptureKitOptions = {}): ScreenCapt
     prepareNonActivatingPanel: addon?.prepareNonActivatingPanel,
     showNonActivatingPanel: addon?.showNonActivatingPanel,
     listVisibleWindows: addon?.listVisibleWindows,
-    getAppTheme: options.getTheme,
+    getTheme: readTheme,
     onCapture: options.onCapture,
     onCancel: options.onCancel,
     logger: options.logger,
@@ -109,7 +129,7 @@ export function createScreenCapture(options: CaptureKitOptions = {}): ScreenCapt
   const unregisterIpc = registerCaptureIpc({
     session,
     previewDeps: {
-      getAppTheme: () => options.getTheme?.() ?? 'glass',
+      getTheme: readTheme,
       preloadPath,
       previewHtmlPath,
     },
