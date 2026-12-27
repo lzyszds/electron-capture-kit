@@ -79,7 +79,32 @@ async function grabWithDesktopCapturer(display: Display): Promise<DisplayShot> {
   }
 }
 
-async function grabDisplay(display: Display): Promise<DisplayShot> {
+export type CustomGrabDisplay = (
+  display: Display,
+) => Buffer | null | Promise<Buffer | null>
+
+async function grabDisplay(
+  display: Display,
+  customGrabDisplay?: CustomGrabDisplay,
+): Promise<DisplayShot> {
+  if (customGrabDisplay) {
+    try {
+      const png = await customGrabDisplay(display)
+      if (png && png.length > 0) {
+        const scale = display.scaleFactor || 1
+        const dims = readPngDimensions(png)
+        return {
+          displayId: String(display.id),
+          bounds: display.bounds,
+          imageWidth: dims?.width ?? Math.round(display.size.width * scale),
+          imageHeight: dims?.height ?? Math.round(display.size.height * scale),
+          png,
+        }
+      }
+    } catch {
+      /* 自定义抓图失败时自动回退到内置抓屏 */
+    }
+  }
   const isPrimary = display.id === screen.getPrimaryDisplay().id
   if (process.platform === 'darwin') {
     try {
@@ -91,19 +116,26 @@ async function grabDisplay(display: Display): Promise<DisplayShot> {
   return grabWithDesktopCapturer(display)
 }
 
-export async function grabDisplayAtCursor(): Promise<DisplayShot> {
+export async function grabDisplayAtCursor(
+  customGrabDisplay?: CustomGrabDisplay,
+): Promise<DisplayShot> {
   const cursor = screen.getCursorScreenPoint()
   const display = screen.getDisplayNearestPoint(cursor)
-  return grabDisplay(display)
+  return grabDisplay(display, customGrabDisplay)
 }
 
-export async function grabPrimaryDisplay(): Promise<DisplayShot> {
-  return grabDisplay(screen.getPrimaryDisplay())
+export async function grabPrimaryDisplay(
+  customGrabDisplay?: CustomGrabDisplay,
+): Promise<DisplayShot> {
+  return grabDisplay(screen.getPrimaryDisplay(), customGrabDisplay)
 }
 
-export async function grabDisplayById(displayId: string): Promise<DisplayShot> {
+export async function grabDisplayById(
+  displayId: string,
+  customGrabDisplay?: CustomGrabDisplay,
+): Promise<DisplayShot> {
   const matched = screen.getAllDisplays().find((item) => String(item.id) === String(displayId))
-  return grabDisplay(matched ?? screen.getPrimaryDisplay())
+  return grabDisplay(matched ?? screen.getPrimaryDisplay(), customGrabDisplay)
 }
 
 export async function getDesktopSourceIdForDisplay(displayId: string): Promise<string | null> {

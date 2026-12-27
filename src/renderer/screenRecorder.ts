@@ -5,6 +5,7 @@
  * - GIF 模式：同源屏幕流 → 离屏缩放 Canvas 按设定帧率采样帧 → 停止后异步分片走纯 TS GifEncoder 编码，
  *   录制阶段零掉帧，编码阶段平滑汇报进度。
  */
+import { createCaptureTranslator, type CaptureTranslator } from '../shared/i18n'
 import type { Selection } from './geometry'
 import { GifEncoder } from './gifEncoder'
 
@@ -44,6 +45,7 @@ export interface StartRecordingOptions {
   fps: number
   onEncodingProgress?: (progress: number) => void
   onAutoStop?: (reason: string) => void
+  t?: CaptureTranslator
 }
 
 interface CapturedGifFrame {
@@ -114,8 +116,10 @@ export class ScreenRegionRecorder {
 
   private onEncodingProgress?: (progress: number) => void
   private onAutoStop?: (reason: string) => void
+  private t: CaptureTranslator = createCaptureTranslator()
 
   async start(options: StartRecordingOptions): Promise<void> {
+    if (options.t) this.t = options.t
     this.format = options.format
     this.quality = options.quality
     this.fps = options.fps
@@ -163,7 +167,7 @@ export class ScreenRegionRecorder {
       }
       const onError = () => {
         cleanup()
-        reject(new Error('屏幕视频流初始化失败'))
+        reject(new Error(this.t('record.streamInitFailed')))
       }
       const cleanup = () => {
         video.removeEventListener('loadedmetadata', onLoaded)
@@ -176,7 +180,7 @@ export class ScreenRegionRecorder {
 
     if (video.videoWidth <= 0 || video.videoHeight <= 0) {
       this.dispose()
-      throw new Error('无法获取有效的屏幕画面尺寸')
+      throw new Error(this.t('record.invalidFrameSize'))
     }
 
     const scaleX = video.videoWidth / Math.max(1, options.displayBounds.width)
@@ -210,7 +214,7 @@ export class ScreenRegionRecorder {
     const ctx = canvas.getContext('2d', { willReadFrequently: options.format === 'gif' })
     if (!ctx) {
       this.dispose()
-      throw new Error('无法创建录制画布')
+      throw new Error(this.t('record.canvasCreateFailed'))
     }
     ctx.imageSmoothingEnabled = true
     ctx.imageSmoothingQuality = 'high'
@@ -293,7 +297,7 @@ export class ScreenRegionRecorder {
       const now = performance.now()
       const elapsed = this.getElapsedMs()
       if (elapsed >= GIF_MAX_DURATION_MS) {
-        this.onAutoStop?.('已达到 GIF 最长 60 秒录制限制，自动结束')
+        this.onAutoStop?.(this.t('record.gifMaxDurationAutoStop'))
         return
       }
       this.drawCurrentFrame()
@@ -381,7 +385,7 @@ export class ScreenRegionRecorder {
    */
   stopRawGif(): RawGifCapture {
     if (this.stopped) {
-      throw new Error('录制已结束')
+      throw new Error(this.t('record.ended'))
     }
     const durationMs = Math.max(100, this.getElapsedMs())
     this.stopped = true
@@ -400,7 +404,7 @@ export class ScreenRegionRecorder {
     this.releaseMedia()
 
     if (frames.length === 0) {
-      throw new Error('未采集到任何 GIF 画面帧')
+      throw new Error(this.t('record.noGifFrames'))
     }
 
     return {
@@ -416,7 +420,7 @@ export class ScreenRegionRecorder {
 
   async stop(): Promise<RecordingResult> {
     if (this.stopped) {
-      throw new Error('录制已结束')
+      throw new Error(this.t('record.ended'))
     }
     const durationMs = Math.max(100, this.getElapsedMs())
     this.stopped = true
@@ -450,7 +454,7 @@ export class ScreenRegionRecorder {
     this.releaseMedia()
 
     if (frames.length === 0) {
-      throw new Error('未采集到任何 GIF 画面帧')
+      throw new Error(this.t('record.noGifFrames'))
     }
 
     const encoder = new GifEncoder(this.outW, this.outH)

@@ -18,7 +18,8 @@ import {
   Video,
   X,
 } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { createCaptureTranslator, type CaptureTranslator } from '../shared/i18n'
 import type { RecordingPreviewMeta } from '../shared/types'
 import { applyCaptureTheme, getCaptureBridge } from './bridge'
 import { GifEncoder } from './gifEncoder'
@@ -51,9 +52,11 @@ function formatBytes(bytes: number): string {
 function CustomVideoPlayer({
   src,
   fallbackDurationSec,
+  t,
 }: {
   src: string
   fallbackDurationSec: number
+  t: CaptureTranslator
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const trackRef = useRef<HTMLDivElement | null>(null)
@@ -175,7 +178,7 @@ function CustomVideoPlayer({
         <button
           type="button"
           onClick={togglePlay}
-          aria-label="播放视频"
+          aria-label={t('preview.playVideoAria')}
           className="absolute left-1/2 top-1/2 flex size-14 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-line bg-glass-strong text-ink shadow-lg backdrop-blur-md transition-transform duration-150 hover:scale-105 active:scale-95"
         >
           <Play className="ml-0.5 size-6 fill-current" aria-hidden="true" />
@@ -191,7 +194,7 @@ function CustomVideoPlayer({
         <button
           type="button"
           onClick={togglePlay}
-          aria-label={playing ? '暂停' : '播放'}
+          aria-label={playing ? t('preview.pauseAria') : t('preview.playAria')}
           className="flex size-7 shrink-0 items-center justify-center rounded-full bg-cobalt-wash text-cobalt transition-colors hover:bg-cobalt hover:text-sheet"
         >
           {playing ? (
@@ -205,7 +208,7 @@ function CustomVideoPlayer({
         <div
           ref={trackRef}
           role="slider"
-          aria-label="播放进度"
+          aria-label={t('preview.progressAria')}
           aria-valuemin={0}
           aria-valuemax={Math.round(duration)}
           aria-valuenow={Math.round(currentTime)}
@@ -237,7 +240,7 @@ function CustomVideoPlayer({
         <button
           type="button"
           onClick={() => setRateIdx((idx) => (idx + 1) % PLAYBACK_RATES.length)}
-          title="切换播放倍速"
+          title={t('preview.speedTitle')}
           className="flex h-7 min-w-[40px] shrink-0 items-center justify-center rounded-full bg-wash px-2 font-mono text-[11px] font-semibold text-ink transition-colors hover:bg-cobalt-wash hover:text-cobalt"
         >
           {rate}x
@@ -246,8 +249,8 @@ function CustomVideoPlayer({
         <button
           type="button"
           onClick={() => setLoop((v) => !v)}
-          title={loop ? '已开启循环播放' : '点击开启循环播放'}
-          aria-label="循环播放"
+          title={loop ? t('preview.loopOnTitle') : t('preview.loopOffTitle')}
+          aria-label={t('preview.loopAria')}
           aria-pressed={loop}
           className={`flex size-7 shrink-0 items-center justify-center rounded-full transition-colors ${
             loop ? 'bg-cobalt-wash text-cobalt' : 'text-ink-muted hover:bg-wash hover:text-ink'
@@ -270,6 +273,12 @@ export default function RecordingPreviewWindow() {
   const [errorText, setErrorText] = useState('')
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const encodingJobIdRef = useRef<string | null>(null)
+  const t = useMemo(
+    () => createCaptureTranslator(meta?.messages, meta?.locale),
+    [meta?.messages, meta?.locale],
+  )
+  const tRef = useRef(t)
+  tRef.current = t
 
   useEffect(() => {
     const bridge = getCaptureBridge()
@@ -312,7 +321,7 @@ export default function RecordingPreviewWindow() {
         const job = await getCaptureBridge().takeRecordingPreviewGifJob(jobId)
         if (cancelled || encodingJobIdRef.current !== jobId) return
         if (!job || !job.frames.length) {
-          setErrorText('未能读取待编码的 GIF 帧数据')
+          setErrorText(tRef.current('preview.gifDataMissing'))
           setEncodingState(null)
           return
         }
@@ -347,12 +356,12 @@ export default function RecordingPreviewWindow() {
           setMeta(updated)
           setEncodingState(null)
         } else {
-          setErrorText('GIF 编码结果写入失败')
+          setErrorText(tRef.current('preview.gifCommitFailed'))
           setEncodingState(null)
         }
       } catch (cause) {
         if (!cancelled) {
-          setErrorText(cause instanceof Error ? cause.message : 'GIF 编码失败')
+          setErrorText(cause instanceof Error ? cause.message : tRef.current('preview.gifEncodeFailed'))
           setEncodingState(null)
         }
       }
@@ -383,7 +392,7 @@ export default function RecordingPreviewWindow() {
         copiedTimerRef.current = setTimeout(() => setCopied(false), 2200)
       }
     } catch (cause) {
-      setErrorText(cause instanceof Error ? cause.message : '复制到剪贴板失败')
+      setErrorText(cause instanceof Error ? cause.message : tRef.current('error.copyClipboardFailed'))
     } finally {
       setCopying(false)
     }
@@ -399,7 +408,7 @@ export default function RecordingPreviewWindow() {
         setSavedFile(result)
       }
     } catch (cause) {
-      setErrorText(cause instanceof Error ? cause.message : '保存文件失败')
+      setErrorText(cause instanceof Error ? cause.message : tRef.current('error.saveFailed'))
     } finally {
       setSaving(false)
     }
@@ -428,11 +437,11 @@ export default function RecordingPreviewWindow() {
 
   const formatLabel = meta
     ? meta.format === 'gif'
-      ? 'GIF 动图'
+      ? t('preview.formatGif')
       : meta.format === 'mp4'
-        ? 'MP4 视频'
-        : 'WebM 视频'
-    : '录屏预览'
+        ? t('preview.formatMp4')
+        : t('preview.formatWebm')
+    : t('preview.title')
 
   return (
     <main className="flex h-screen w-screen flex-col overflow-hidden rounded-[20px] border border-line bg-sheet/95 text-ink shadow-2xl select-none">
@@ -453,7 +462,7 @@ export default function RecordingPreviewWindow() {
           {meta && (
             <span className="truncate font-mono text-xs tabular-nums text-ink-muted">
               {formatClock(meta.durationMs / 1000)} · {meta.width} × {meta.height} px
-              {meta.sizeBytes > 0 ? ` · ${formatBytes(meta.sizeBytes)}` : ' · 正在生成...'}
+              {meta.sizeBytes > 0 ? ` · ${formatBytes(meta.sizeBytes)}` : ` · ${t('preview.generating')}`}
             </span>
           )}
         </div>
@@ -462,7 +471,7 @@ export default function RecordingPreviewWindow() {
           <button
             type="button"
             onClick={closeWindow}
-            aria-label="关闭窗口"
+            aria-label={t('preview.closeWindowAria')}
             className="inline-flex size-7 items-center justify-center rounded-lg text-ink-muted transition-colors hover:bg-wash hover:text-ink"
           >
             <X className="size-4" aria-hidden="true" />
@@ -475,7 +484,7 @@ export default function RecordingPreviewWindow() {
         {!meta ? (
           <div className="flex items-center gap-2 text-xs text-ink-muted">
             <Loader2 className="size-4 animate-spin text-cobalt" aria-hidden="true" />
-            <span>正在加载录屏预览...</span>
+            <span>{t('preview.loading')}</span>
           </div>
         ) : meta.pendingGifEncoding || !meta.mediaUrl ? (
           <div className="flex h-full w-full flex-col items-center justify-center gap-4 rounded-[14px] border border-line bg-desk p-6">
@@ -484,15 +493,20 @@ export default function RecordingPreviewWindow() {
             </div>
             <div className="flex flex-col items-center gap-1 text-center">
               <p className="text-sm font-semibold text-ink">
-                正在生成高清 GIF
+                {t('preview.encodingGif')}
                 {encodingState && encodingState.total > 0
                   ? ` · ${Math.round((encodingState.done / encodingState.total) * 100)}%`
                   : ''}
               </p>
               <p className="font-mono text-xs tabular-nums text-ink-muted">
                 {encodingState && encodingState.total > 0
-                  ? `已编码 ${encodingState.done} / ${encodingState.total} 帧 · ${meta.width} × ${meta.height} px`
-                  : '正在准备画面帧...'}
+                  ? t('preview.encodingFrames', {
+                      done: encodingState.done,
+                      total: encodingState.total,
+                      width: meta.width,
+                      height: meta.height,
+                    })
+                  : t('preview.preparingFrames')}
               </p>
             </div>
             <div className="h-2 w-60 overflow-hidden rounded-full bg-wash">
@@ -512,7 +526,7 @@ export default function RecordingPreviewWindow() {
           <div className="flex h-full w-full items-center justify-center overflow-hidden rounded-[14px] border border-line bg-desk p-3">
             <img
               src={meta.mediaUrl}
-              alt="GIF 录屏预览"
+              alt={t('preview.gifAlt')}
               className="max-h-full max-w-full rounded-[10px] object-contain shadow-sm"
             />
           </div>
@@ -520,6 +534,7 @@ export default function RecordingPreviewWindow() {
           <CustomVideoPlayer
             src={meta.mediaUrl}
             fallbackDurationSec={meta.durationMs / 1000}
+            t={t}
           />
         )}
       </section>
@@ -533,7 +548,7 @@ export default function RecordingPreviewWindow() {
             className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-ink-muted transition-colors hover:bg-wash hover:text-ink"
           >
             <RotateCcw className="size-3.5" aria-hidden="true" />
-            <span>重新录制</span>
+            <span>{t('preview.rerecord')}</span>
           </button>
 
           {savedFile && (
@@ -543,7 +558,9 @@ export default function RecordingPreviewWindow() {
               className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-jade transition-colors hover:bg-wash"
             >
               <Check className="size-3.5" aria-hidden="true" />
-              <span className="max-w-[180px] truncate">已保存 {savedFile.name}</span>
+              <span className="max-w-[180px] truncate">
+                {t('preview.savedFile', { name: savedFile.name })}
+              </span>
               <FolderOpen className="size-3.5" aria-hidden="true" />
             </button>
           )}
@@ -559,7 +576,7 @@ export default function RecordingPreviewWindow() {
             onClick={closeWindow}
             className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-line bg-sheet px-3 text-xs font-medium text-ink transition-colors hover:bg-wash"
           >
-            关闭
+            {t('common.close')}
           </button>
           <button
             type="button"
@@ -574,7 +591,9 @@ export default function RecordingPreviewWindow() {
             ) : (
               <Copy className="size-3.5" aria-hidden="true" />
             )}
-            <span>{copying ? '复制中...' : copied ? '已复制' : '复制'}</span>
+            <span>
+              {copying ? t('common.copying') : copied ? t('common.copied') : t('common.copy')}
+            </span>
           </button>
           <button
             type="button"
@@ -583,7 +602,13 @@ export default function RecordingPreviewWindow() {
             className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-cobalt px-3 text-xs font-medium text-white shadow-sm transition-opacity hover:opacity-95 disabled:opacity-45"
           >
             <Download className="size-3.5" aria-hidden="true" />
-            <span>{saving ? '保存中...' : meta?.format === 'gif' ? '保存 GIF' : '保存视频'}</span>
+            <span>
+              {saving
+                ? t('common.saving')
+                : meta?.format === 'gif'
+                  ? t('preview.saveGif')
+                  : t('preview.saveVideo')}
+            </span>
           </button>
         </div>
       </footer>

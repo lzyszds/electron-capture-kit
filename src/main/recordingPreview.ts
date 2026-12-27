@@ -9,6 +9,8 @@ import {
   setCaptureRecordingMedia,
 } from './protocol'
 import type {
+  CaptureLocale,
+  CaptureMessages,
   CaptureRect,
   OpenRecordingPreviewGifJobPayload,
   OpenRecordingPreviewPayload,
@@ -19,6 +21,7 @@ import type {
 
 export interface RecordingPreviewDeps {
   getTheme: () => ResolvedCaptureTheme
+  getI18n: () => { locale: CaptureLocale; messages: CaptureMessages }
   preloadPath: string
   previewHtmlPath: string
 }
@@ -103,7 +106,7 @@ function writeFileToSystemClipboard(filePath: string): Promise<void> {
       )
       return
     }
-    reject(new Error('当前系统暂不支持复制视频文件到剪贴板'))
+    reject(new Error(currentMeta?.messages?.['error.recordingClipboardUnsupported'] ?? 'Copying video files to clipboard is not supported on this OS'))
   })
 }
 
@@ -190,6 +193,7 @@ export function openRecordingPreviewWindow(
 
   const id = randomUUID()
   const mediaUrl = setCaptureRecordingMedia(id, buffer, payload.format)
+  const i18n = deps.getI18n()
   const meta: RecordingPreviewMeta = {
     id,
     mediaUrl,
@@ -199,6 +203,8 @@ export function openRecordingPreviewWindow(
     durationMs: Math.max(0, Math.round(payload.durationMs)),
     sizeBytes: buffer.length,
     theme: deps.getTheme(),
+    locale: i18n.locale,
+    messages: i18n.messages,
   }
   spawnPreviewWindow(meta, deps, payload.displayBounds)
 }
@@ -222,6 +228,7 @@ export function openRecordingPreviewGifJobWindow(
     })),
   }
 
+  const i18n = deps.getI18n()
   const meta: RecordingPreviewMeta = {
     id,
     mediaUrl: null,
@@ -233,6 +240,8 @@ export function openRecordingPreviewGifJobWindow(
     pendingGifEncoding: true,
     frameCount: payload.frames.length,
     theme: deps.getTheme(),
+    locale: i18n.locale,
+    messages: i18n.messages,
   }
   spawnPreviewWindow(meta, deps, payload.displayBounds)
 }
@@ -285,15 +294,19 @@ export async function saveRecordingPreviewFile(
   if (!media) return null
 
   const ext = media.format
+  const msg = currentMeta.messages
   const filterMap: Record<RecordingMediaFormat, { name: string; extensions: string[] }> = {
-    mp4: { name: 'MP4 视频', extensions: ['mp4'] },
-    webm: { name: 'WebM 视频', extensions: ['webm'] },
-    gif: { name: 'GIF 动图', extensions: ['gif'] },
+    mp4: { name: msg?.['dialog.mp4FilterName'] ?? 'MP4 Video', extensions: ['mp4'] },
+    webm: { name: msg?.['dialog.webmFilterName'] ?? 'WebM Video', extensions: ['webm'] },
+    gif: { name: msg?.['dialog.gifFilterName'] ?? 'GIF Animation', extensions: ['gif'] },
   }
   const defaultPath = buildRecordingFilename(ext)
 
   const result = await dialog.showSaveDialog(previewWindow, {
-    title: ext === 'gif' ? '保存 GIF 动图' : '保存录屏视频',
+    title:
+      ext === 'gif'
+        ? (msg?.['dialog.saveGifTitle'] ?? 'Save GIF')
+        : (msg?.['dialog.saveVideoTitle'] ?? 'Save Recording'),
     defaultPath,
     filters: [filterMap[ext]],
   })

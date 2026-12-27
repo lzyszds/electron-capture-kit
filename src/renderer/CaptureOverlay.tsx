@@ -28,7 +28,8 @@ import {
   Video,
   X,
 } from 'lucide-react'
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { createCaptureTranslator, type CaptureMessages } from '../shared/i18n'
 import type { CaptureOverlaySession, CaptureWindowRect } from '../shared/types'
 import { applyCaptureTheme, getCaptureBridge } from './bridge'
 import { isValidSelection, normalizeSelection, physicalSelection, type Selection } from './geometry'
@@ -127,30 +128,37 @@ const BACKDROP_PRESETS: Record<BackdropId, { label: string; stops: [string, stri
   dark: { label: '暗夜灰', stops: ['#1e293b', '#0f172a'] },
 }
 
-const TOOL_META: Array<{ id: Exclude<Tool, 'select' | 'eyedropper'>; label: string; key: string; icon: typeof Square }> = [
-  { id: 'rect', label: '矩形', key: 'R', icon: Square },
-  { id: 'ellipse', label: '椭圆', key: 'E', icon: Circle },
-  { id: 'arrow', label: '箭头', key: 'A', icon: ArrowUpRight },
-  { id: 'pen', label: '画笔', key: 'P', icon: Pencil },
-  { id: 'highlighter', label: '荧光笔', key: 'H', icon: Highlighter },
-  { id: 'text', label: '文字', key: 'T', icon: Type },
-  { id: 'step', label: '步骤序号', key: 'N', icon: ListOrdered },
-  { id: 'mosaic', label: '马赛克 / 模糊', key: 'M', icon: Grid3X3 },
-  { id: 'spotlight', label: '聚光灯', key: 'S', icon: Sun },
+const TOOL_META: Array<{ id: Exclude<Tool, 'select' | 'eyedropper'>; labelKey: keyof CaptureMessages; key: string; icon: typeof Square }> = [
+  { id: 'rect', labelKey: 'tool.rect', key: 'R', icon: Square },
+  { id: 'ellipse', labelKey: 'tool.ellipse', key: 'E', icon: Circle },
+  { id: 'arrow', labelKey: 'tool.arrow', key: 'A', icon: ArrowUpRight },
+  { id: 'pen', labelKey: 'tool.pen', key: 'P', icon: Pencil },
+  { id: 'highlighter', labelKey: 'tool.highlighter', key: 'H', icon: Highlighter },
+  { id: 'text', labelKey: 'tool.text', key: 'T', icon: Type },
+  { id: 'step', labelKey: 'tool.step', key: 'N', icon: ListOrdered },
+  { id: 'mosaic', labelKey: 'tool.mosaic', key: 'M', icon: Grid3X3 },
+  { id: 'spotlight', labelKey: 'tool.spotlight', key: 'S', icon: Sun },
 ]
 
-const TOOL_DRAWER_LABELS: Record<Tool, string> = {
-  select: '选区',
-  rect: '矩形',
-  ellipse: '椭圆',
-  arrow: '箭头',
-  pen: '画笔',
-  highlighter: '荧光笔',
-  text: '文字',
-  step: '序号',
-  mosaic: '马赛克',
-  spotlight: '聚光灯',
-  eyedropper: '取色器',
+const TOOL_DRAWER_LABEL_KEYS: Record<Tool, keyof CaptureMessages> = {
+  select: 'tool.select',
+  rect: 'tool.rect',
+  ellipse: 'tool.ellipse',
+  arrow: 'tool.arrow',
+  pen: 'tool.pen',
+  highlighter: 'tool.highlighter',
+  text: 'tool.text',
+  step: 'tool.step',
+  mosaic: 'tool.mosaicShort',
+  spotlight: 'tool.spotlight',
+  eyedropper: 'tool.eyedropper',
+}
+
+const TARGET_LANG_LABEL_KEYS: Record<InlineTranslateTarget, keyof CaptureMessages> = {
+  zh: 'ocr.langZh',
+  en: 'ocr.langEn',
+  ja: 'ocr.langJa',
+  ko: 'ocr.langKo',
 }
 
 const HANDLE_CURSORS: Record<ResizeHandle, string> = {
@@ -573,6 +581,12 @@ function formatDurationClock(ms: number): string {
 
 export default function CaptureOverlay() {
   const [session, setSession] = useState<CaptureSession | null>(null)
+  const t = useMemo(
+    () => createCaptureTranslator(session?.messages, session?.locale),
+    [session?.messages, session?.locale],
+  )
+  const tRef = useRef(t)
+  tRef.current = t
   const [selection, setSelection] = useState<Selection | null>(null)
   const [hoverWindow, setHoverWindow] = useState<CaptureWindowRect | null>(null)
   const [dragging, setDragging] = useState(false)
@@ -819,7 +833,7 @@ export default function CaptureOverlay() {
         return
       }
       if (!payload?.sessionId || !payload.shotUrl) {
-        setError('截图会话无效')
+        setError(tRef.current('error.invalidSession'))
         return
       }
       // 每次唤起截图时实时同步主应用皮肤（毛玻璃 / 马卡龙），避免常驻窗口沿用旧主题
@@ -899,7 +913,7 @@ export default function CaptureOverlay() {
   }
 
   const onImageError = () => {
-    setError('截图解码失败')
+    setError(tRef.current('error.imageDecodeFailed'))
     if (session) notifyReadyWhenPainted(session.sessionId)
   }
 
@@ -1192,10 +1206,10 @@ export default function CaptureOverlay() {
       if (typeof confirmedNext === 'boolean') {
         setHideMainWindow(confirmedNext)
       }
-      showToast(next ? '已隐藏主窗口（下次截屏自动隐藏）' : '已显示主窗口')
+      showToast(next ? tRef.current('mode.hideMainWindowOnToast') : tRef.current('mode.hideMainWindowOffToast'))
     } catch {
       setHideMainWindow(!next)
-      showToast('切换隐藏主窗口失败')
+      showToast(tRef.current('mode.hideMainWindowFailedToast'))
     } finally {
       setTogglingHideMain(false)
     }
@@ -1213,11 +1227,11 @@ export default function CaptureOverlay() {
     if (mode === 'scroll') {
       setOcrStatus('idle')
       setActiveTool('select')
-      showToast('长截图模式：框选滚动区域后可选择手动或自动滚动拼接')
+      showToast(tRef.current('mode.scrollToast'))
     } else if (mode === 'video') {
       setOcrStatus('idle')
       setActiveTool('select')
-      showToast('录屏模式：框选录制区域后可选择视频或 GIF 格式录制')
+      showToast(tRef.current('mode.videoToast'))
     }
   }
 
@@ -1265,7 +1279,7 @@ export default function CaptureOverlay() {
       })
     } catch (cause) {
       setVideoPhase('ready')
-      showToast(cause instanceof Error ? cause.message : '录屏生成失败')
+      showToast(cause instanceof Error ? cause.message : tRef.current('record.generateFailed'))
     }
   }, [recordFormat, session, showToast])
 
@@ -1279,7 +1293,7 @@ export default function CaptureOverlay() {
       if (!sourceId) {
         stopVideoEngine()
         setVideoPhase('ready')
-        showToast('未能获取当前屏幕录制源，请检查屏幕录制权限')
+        showToast(tRef.current('record.noSourceToast'))
         return
       }
       // 开启系统级抓帧隐身与鼠标穿透，确保控制胶囊与选区边框不会被录进视频，同时底层窗口可正常操作
@@ -1293,6 +1307,7 @@ export default function CaptureOverlay() {
       setVideoPhase('recording')
 
       await recorder.start({
+        t: tRef.current,
         sourceId,
         displayBounds: session.bounds,
         selection: current,
@@ -1312,7 +1327,7 @@ export default function CaptureOverlay() {
     } catch (cause) {
       stopVideoEngine()
       setVideoPhase('ready')
-      showToast(cause instanceof Error ? cause.message : '启动录屏失败')
+      showToast(cause instanceof Error ? cause.message : tRef.current('record.startFailed'))
     }
   }, [finishVideoRecording, gifFps, recordFormat, recordQuality, session, showToast, stopVideoEngine, videoFps])
 
@@ -1374,13 +1389,13 @@ export default function CaptureOverlay() {
     img.src = dataUrl
     await new Promise<void>((resolve, reject) => {
       img.onload = () => resolve()
-      img.onerror = () => reject(new Error('长截图帧解码失败'))
+      img.onerror = () => reject(new Error(tRef.current('scroll.frameDecodeFailed')))
     })
     const canvas = document.createElement('canvas')
     canvas.width = img.naturalWidth
     canvas.height = img.naturalHeight
     const ctx = canvas.getContext('2d', { willReadFrequently: true })
-    if (!ctx) throw new Error('无法创建帧画布')
+    if (!ctx) throw new Error(tRef.current('scroll.frameCanvasFailed'))
     ctx.drawImage(img, 0, 0)
     const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height)
     return {
@@ -1527,7 +1542,7 @@ export default function CaptureOverlay() {
                 setScrollSize({ width: grown.width, height: grown.height })
                 if (scrollThumbRef.current) scrollThumbRef.current.src = grown.toDataURL('image/jpeg', 0.6)
                 if (nextH >= MAX_STITCH_HEIGHT) {
-                  finishScrollCapture('已达到最大拼接高度，自动完成')
+                  finishScrollCapture(tRef.current('scroll.maxHeightDone'))
                   break
                 }
               }
@@ -1535,7 +1550,7 @@ export default function CaptureOverlay() {
           } else {
             scrollStaleCountRef.current += 1
             if (scrollDriveRef.current === 'auto' && scrollStaleCountRef.current >= 4) {
-              finishScrollCapture('已滚到底部，长截图拼接完成')
+              finishScrollCapture(tRef.current('scroll.reachedBottomDone'))
               break
             }
           }
@@ -1549,7 +1564,7 @@ export default function CaptureOverlay() {
           })
           if (sent === false) {
             setScrollDrive('manual')
-            showToast('当前平台暂不支持自动滚轮，已切换为手动滚动')
+            showToast(tRef.current('scroll.autoUnsupportedToast'))
           }
           await sleep(220)
         } else {
@@ -1563,9 +1578,9 @@ export default function CaptureOverlay() {
 
   const exportScrollCanvasBlob = async (): Promise<Blob> => {
     const canvas = scrollCanvasRef.current
-    if (!canvas) throw new Error('长截图结果未就绪')
+    if (!canvas) throw new Error(tRef.current('scroll.notReady'))
     return new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob((val) => (val ? resolve(val) : reject(new Error('长截图编码失败'))), 'image/png')
+      canvas.toBlob((val) => (val ? resolve(val) : reject(new Error(tRef.current('scroll.encodeFailed')))), 'image/png')
     })
   }
 
@@ -1575,7 +1590,7 @@ export default function CaptureOverlay() {
       const blob = await exportScrollCanvasBlob()
       await getCaptureBridge().commitCapture(session.sessionId, await blob.arrayBuffer(), destination)
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '长截图复制失败')
+      setError(cause instanceof Error ? cause.message : tRef.current('scroll.copyFailed'))
     }
   }
 
@@ -1587,7 +1602,7 @@ export default function CaptureOverlay() {
       const result = await getCaptureBridge().savePng(await blob.arrayBuffer())
       if (result) close()
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '长截图保存失败')
+      setError(cause instanceof Error ? cause.message : tRef.current('scroll.saveFailed'))
     } finally {
       setSaving(false)
     }
@@ -1607,7 +1622,7 @@ export default function CaptureOverlay() {
         height: Math.min(720, Math.round(scrollCanvasRef.current.height / dpr)),
       })
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '长截图贴图失败')
+      setError(cause instanceof Error ? cause.message : tRef.current('scroll.pinFailed'))
     }
   }
 
@@ -1734,7 +1749,7 @@ export default function CaptureOverlay() {
 
     if (activeTool === 'eyedropper') {
       copyTextSafe(lastMagHexRef.current)
-      showToast(`已复制像素色值 ${lastMagHexRef.current}`)
+      showToast(tRef.current('magnifier.copiedToast', { hex: lastMagHexRef.current }))
       return
     }
 
@@ -1934,7 +1949,7 @@ export default function CaptureOverlay() {
     current: Selection,
   ): Promise<{ blob: Blob; cssWidth: number; cssHeight: number; padCssX: number; padCssTop: number }> => {
     const image = imageRef.current
-    if (!image || !image.complete || image.naturalWidth === 0) throw new Error('截图底图未就绪')
+    if (!image || !image.complete || image.naturalWidth === 0) throw new Error(tRef.current('error.baseImageNotReady'))
     const displayed = image.getBoundingClientRect()
     const physical = physicalSelection(current, image.naturalWidth, image.naturalHeight, displayed.width, displayed.height)
     const scaleX = physical.w / current.w
@@ -1945,7 +1960,7 @@ export default function CaptureOverlay() {
     contentCanvas.width = physical.w
     contentCanvas.height = physical.h
     const contentCtx = contentCanvas.getContext('2d')
-    if (!contentCtx) throw new Error('当前环境拿不到画布')
+    if (!contentCtx) throw new Error(tRef.current('error.canvasUnavailable'))
     contentCtx.drawImage(image, physical.x, physical.y, physical.w, physical.h, 0, 0, physical.w, physical.h)
 
     const src = sourceCanvasRef.current
@@ -1988,7 +2003,7 @@ export default function CaptureOverlay() {
       outputCanvas.width = physical.w + padX * 2
       outputCanvas.height = physical.h + padTop + padBottom
       const outCtx = outputCanvas.getContext('2d')
-      if (!outCtx) throw new Error('当前环境拿不到输出画布')
+      if (!outCtx) throw new Error(tRef.current('error.outputCanvasUnavailable'))
 
       if (hasBackdrop && preset.stops) {
         const g = outCtx.createLinearGradient(0, 0, outputCanvas.width, outputCanvas.height)
@@ -2018,7 +2033,7 @@ export default function CaptureOverlay() {
     }
 
     const blob = await new Promise<Blob>((resolve, reject) => {
-      outputCanvas.toBlob((value) => (value ? resolve(value) : reject(new Error('截图编码失败'))), 'image/png')
+      outputCanvas.toBlob((value) => (value ? resolve(value) : reject(new Error(tRef.current('error.encodeFailed')))), 'image/png')
     })
 
     return {
@@ -2039,7 +2054,7 @@ export default function CaptureOverlay() {
       const { blob } = await buildExportResult(current)
       await getCaptureBridge().commitCapture(session.sessionId, await blob.arrayBuffer(), destination)
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '裁剪失败')
+      setError(cause instanceof Error ? cause.message : tRef.current('error.cropFailed'))
     }
   }
 
@@ -2052,7 +2067,7 @@ export default function CaptureOverlay() {
       const result = await getCaptureBridge().savePng(await blob.arrayBuffer())
       if (result) close()
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '保存失败')
+      setError(cause instanceof Error ? cause.message : tRef.current('error.saveFailed'))
     } finally {
       setSaving(false)
     }
@@ -2072,7 +2087,7 @@ export default function CaptureOverlay() {
         height: cssHeight,
       })
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '贴图失败')
+      setError(cause instanceof Error ? cause.message : tRef.current('error.pinFailed'))
     }
   }
 
@@ -2125,15 +2140,15 @@ export default function CaptureOverlay() {
       canvas.width = physical.w
       canvas.height = physical.h
       const ctx = canvas.getContext('2d')
-      if (!ctx) throw new Error('无法创建识别画布')
+      if (!ctx) throw new Error(tRef.current('ocr.canvasFailed'))
       ctx.drawImage(image, physical.x, physical.y, physical.w, physical.h, 0, 0, physical.w, physical.h)
       const dataUrl = canvas.toDataURL('image/png')
       const outcome = await getCaptureBridge().recognizeOcr(dataUrl, reqId)
       if (ocrRequestIdRef.current !== reqId) return
       if (!outcome) {
         setOcrStatus('error')
-        setOcrError('当前环境不支持本地文字识别')
-        showToast('当前环境不支持本地文字识别')
+        setOcrError(tRef.current('ocr.unsupported'))
+        showToast(tRef.current('ocr.unsupported'))
         return
       }
       if (outcome.status === 'ok') {
@@ -2157,19 +2172,19 @@ export default function CaptureOverlay() {
         if (finalLines.length > 0) {
           setOcrTranslateTarget(inferDefaultTargetLang(finalLines.map((line) => line.text)))
         }
-        if (!text) showToast('未在选区内识别到文字')
+        if (!text) showToast(tRef.current('ocr.noTextFound'))
       } else if (outcome.status === 'unsupported') {
         setOcrStatus('error')
-        setOcrError('本地 OCR 识别引擎未就绪')
-        showToast('本地 OCR 识别引擎未就绪')
+        setOcrError(tRef.current('ocr.engineNotReady'))
+        showToast(tRef.current('ocr.engineNotReady'))
       } else {
         setOcrStatus('error')
-        setOcrError(outcome.reason || '文字识别失败')
-        showToast(outcome.reason || '文字识别失败')
+        setOcrError(outcome.reason || tRef.current('ocr.failed'))
+        showToast(outcome.reason || tRef.current('ocr.failed'))
       }
     } catch (cause) {
       if (ocrRequestIdRef.current !== reqId) return
-      const msg = cause instanceof Error ? cause.message : '文字识别失败'
+      const msg = cause instanceof Error ? cause.message : tRef.current('ocr.failed')
       setOcrStatus('error')
       setOcrError(msg)
       showToast(msg)
@@ -2196,14 +2211,14 @@ export default function CaptureOverlay() {
         setOcrTranslateStatus('done')
         setOcrShowTranslation(true)
       } else {
-        const msg = outcome.error || '翻译失败'
+        const msg = outcome.error || tRef.current('ocr.translateFailed')
         setOcrTranslateStatus('error')
         setOcrTranslateError(msg)
         showToast(msg)
       }
     } catch (cause) {
       if (controller.signal.aborted) return
-      const msg = cause instanceof Error ? cause.message : '翻译失败'
+      const msg = cause instanceof Error ? cause.message : tRef.current('ocr.translateFailed')
       setOcrTranslateStatus('error')
       setOcrTranslateError(msg)
       showToast(msg)
@@ -2314,7 +2329,7 @@ export default function CaptureOverlay() {
         if (ocrStatus === 'done' && selectedText) {
           event.preventDefault()
           copyTextSafe(selectedText)
-          showToast('已复制选中文字')
+          showToast(tRef.current('ocr.copiedSelectionToast'))
           return
         }
         event.preventDefault()
@@ -2328,7 +2343,7 @@ export default function CaptureOverlay() {
       }
       if (key === 'c' && (!confirmed || activeTool === 'eyedropper')) {
         copyTextSafe(lastMagHexRef.current)
-        showToast(`已复制当前像素色值 ${lastMagHexRef.current}`)
+        showToast(tRef.current('eyedropper.copiedToast', { hex: lastMagHexRef.current }))
         return
       }
       if ((event.key === 'Backspace' || event.key === 'Delete') && confirmed && selectedAnnotationId !== null) {
@@ -2347,7 +2362,7 @@ export default function CaptureOverlay() {
         }
         if (captureMode === 'scroll') {
           if (scrollPhase === 'ready') void startScrollCapture()
-          else if (scrollPhase === 'capturing') finishScrollCapture('长截图拼接完成')
+          else if (scrollPhase === 'capturing') finishScrollCapture(tRef.current('scroll.manualDone'))
           return
         }
         void finish()
@@ -2421,7 +2436,7 @@ export default function CaptureOverlay() {
 
   if (error) {
     return (
-      <main className="cap-root fixed inset-0 flex items-center justify-center bg-ink/85 text-sheet" role="alertdialog" aria-label="截图失败">
+      <main className="cap-root fixed inset-0 flex items-center justify-center bg-ink/85 text-sheet" role="alertdialog" aria-label={t('error.captureFailedTitle')}>
         <div className="text-center text-sm">
           <p className="mb-3">{error}</p>
           <button
@@ -2429,7 +2444,7 @@ export default function CaptureOverlay() {
             onClick={close}
             className="inline-flex h-8 items-center rounded-lg border border-white/20 bg-white/15 px-3 text-xs font-medium text-white transition-colors hover:bg-white/25"
           >
-            关闭（Esc）
+            {t('common.closeWithEsc')}
           </button>
         </div>
       </main>
@@ -2478,7 +2493,7 @@ export default function CaptureOverlay() {
     : []
 
   const strokeSizeIdx = Math.max(0, STROKE_WIDTHS.indexOf(strokeWidth as (typeof STROKE_WIDTHS)[number]))
-  const currentTagText = ocrStatus !== 'idle' ? 'OCR' : TOOL_DRAWER_LABELS[activeTool]
+  const currentTagText = ocrStatus !== 'idle' ? 'OCR' : t(TOOL_DRAWER_LABEL_KEYS[activeTool])
   const rootCursor = !confirmed ? 'cursor-crosshair' : activeTool === 'eyedropper' ? 'cursor-crosshair' : 'cursor-default'
   const insideCursor = hoveredAnnotationId !== null
     ? 'cursor-move'
@@ -2495,9 +2510,15 @@ export default function CaptureOverlay() {
     (captureMode === 'scroll' && scrollPhase !== 'ready')
     || (captureMode === 'video' && videoPhase !== 'ready')
   const recordQualityLabel =
-    recordQuality === '480p' ? '标准 480p' : recordQuality === '720p' ? '高清 720p' : '原图'
+    recordQuality === '480p'
+      ? t('record.quality480p')
+      : recordQuality === '720p'
+        ? t('record.quality720p')
+        : t('record.qualityOriginal')
   const recordFpsLabel =
-    recordFormat === 'gif' ? `GIF · ${gifFps}fps` : `视频 · ${videoFps}fps`
+    recordFormat === 'gif'
+      ? `GIF · ${gifFps}fps`
+      : `${t('record.video')} · ${videoFps}fps`
 
   return (
     <main
@@ -2507,7 +2528,7 @@ export default function CaptureOverlay() {
       onMouseUp={onMouseUp}
       onDoubleClick={onDoubleClick}
       onContextMenu={onContextMenu}
-      aria-label="截图框选区域"
+      aria-label={t('selection.aria')}
     >
       <img
         ref={imageRef}
@@ -2607,10 +2628,14 @@ export default function CaptureOverlay() {
           style={{ transform: `translate3d(${sizeBadge.left}px, ${sizeBadge.top}px, 0)` }}
         >
           <span ref={sizeBadgeDimRef}>{sizeBadge.dim}</span>
-          {confirmed && captureMode === 'region' && <span className="cap-badge-style">R{cornerRadius} · 阴影{shadowSize}</span>}
+          {confirmed && captureMode === 'region' && (
+            <span className="cap-badge-style">
+              {t('selection.styleBadge', { radius: cornerRadius, shadow: shadowSize })}
+            </span>
+          )}
           {sizeBadge.windowTitle && (
             <span className="max-w-[220px] truncate font-sans font-normal opacity-80">
-              · {sizeBadge.windowTitle} (单击捕获)
+              {t('selection.windowClickHint', { title: sizeBadge.windowTitle })}
             </span>
           )}
         </div>
@@ -2672,8 +2697,8 @@ export default function CaptureOverlay() {
                     className={`cap-ocr-hit is-lit ${translated ? 'is-translated' : ''} ${copiedOcrIdx === idx ? 'is-copied' : ''}`}
                     title={
                       translated
-                        ? `原文：${line.text}\n译文：${translated}\n（单击复制译文）`
-                        : `单击复制：${line.text}`
+                        ? t('ocr.lineTranslatedTooltip', { text: line.text, translated })
+                        : t('ocr.lineClickToCopy', { text: line.text })
                     }
                     style={{
                       left: `${line.leftPct}%`,
@@ -2688,7 +2713,7 @@ export default function CaptureOverlay() {
                       copyTextSafe(displayText)
                       setCopiedOcrIdx(idx)
                       setTimeout(() => setCopiedOcrIdx((cur) => (cur === idx ? null : cur)), 650)
-                      const prefix = translated ? '已复制译文：' : '已复制：'
+                      const prefix = translated ? t('ocr.copiedTranslationPrefix') : t('ocr.copiedLinePrefix')
                       showToast(`${prefix}${displayText.slice(0, 28)}${displayText.length > 28 ? '...' : ''}`)
                     }}
                   >
@@ -2736,8 +2761,8 @@ export default function CaptureOverlay() {
               }
               commitText()
             }}
-            placeholder="输入文字，回车确认"
-            aria-label="标注文字"
+            placeholder={t('tool.textPlaceholder')}
+            aria-label={t('tool.textAria')}
           />
         </div>
       )}
@@ -2761,7 +2786,7 @@ export default function CaptureOverlay() {
           </div>
           <div className="flex items-center justify-between">
             <span ref={magHexTextRef} className="font-semibold">#3B6CF5</span>
-            <span className="font-sans text-[9.5px] opacity-60">按 C 复制</span>
+            <span className="font-sans text-[9.5px] opacity-60">{t('magnifier.copyHint')}</span>
           </div>
         </div>
       </div>
@@ -2771,14 +2796,14 @@ export default function CaptureOverlay() {
       <div
         className="cap-top-hud"
         role="toolbar"
-        aria-label="截屏模式切换"
+        aria-label={t('mode.switcherAria')}
         onMouseDown={(event) => event.stopPropagation()}
         onMouseMove={(event) => event.stopPropagation()}
         onMouseUp={(event) => event.stopPropagation()}
         onDoubleClick={(event) => event.stopPropagation()}
         onClick={(event) => event.stopPropagation()}
       >
-        <div className="cap-mode-well" role="tablist" aria-label="截屏模式">
+        <div className="cap-mode-well" role="tablist" aria-label={t('mode.switcherAria')}>
           <button
             type="button"
             role="tab"
@@ -2787,7 +2812,7 @@ export default function CaptureOverlay() {
             onClick={() => selectCaptureMode('region')}
           >
             <Camera className="size-[13px]" aria-hidden="true" />
-            <span>截图</span>
+            <span>{t('mode.region')}</span>
           </button>
           <button
             type="button"
@@ -2797,7 +2822,7 @@ export default function CaptureOverlay() {
             onClick={() => selectCaptureMode('scroll')}
           >
             <ScrollText className="size-[13px]" aria-hidden="true" />
-            <span>长截图</span>
+            <span>{t('mode.scroll')}</span>
           </button>
           <button
             type="button"
@@ -2807,7 +2832,7 @@ export default function CaptureOverlay() {
             onClick={() => selectCaptureMode('video')}
           >
             <Video className="size-[13px]" aria-hidden="true" />
-            <span>录屏</span>
+            <span>{t('mode.video')}</span>
           </button>
         </div>
 
@@ -2822,14 +2847,14 @@ export default function CaptureOverlay() {
               disabled={togglingHideMain}
               className={`cap-hide-toggle ${hideMainWindow ? 'is-on' : ''}`}
               onClick={() => void toggleHideMainWindow()}
-              title={hideMainWindow ? '截图/录屏时自动隐藏应用主窗口（点击关闭）' : '点击隐藏当前应用主窗口并刷新底图'}
+              title={hideMainWindow ? t('mode.hideMainWindowOnTitle') : t('mode.hideMainWindowOffTitle')}
             >
               {hideMainWindow ? (
                 <EyeOff className="cap-hide-toggle-icon size-[13px]" aria-hidden="true" />
               ) : (
                 <Eye className="cap-hide-toggle-icon size-[13px]" aria-hidden="true" />
               )}
-              <span>隐藏主窗</span>
+              <span>{t('mode.hideMainWindow')}</span>
               <span className="cap-mini-switch" aria-hidden="true">
                 <span className="cap-mini-switch-thumb" />
               </span>
@@ -2844,10 +2869,10 @@ export default function CaptureOverlay() {
               type="button"
               className="cap-mode-btn"
               onClick={resetSelection}
-              title="重新框选区域"
+              title={t('mode.reselectTitle')}
             >
               <RotateCcw className="size-[13px]" aria-hidden="true" />
-              <span>重选</span>
+              <span>{t('mode.reselect')}</span>
             </button>
           </>
         )}
@@ -2884,22 +2909,22 @@ export default function CaptureOverlay() {
             <div className="cap-bar-main gap-2 px-3 py-2">
               <div
                 className={`cap-drag-grip ${dockDragging ? 'is-dragging' : ''}`}
-                title="拖拽移动工具栏"
-                aria-label="拖拽移动工具栏"
+                title={t('common.dragToolbar')}
+                aria-label={t('common.dragToolbar')}
               >
                 <GripVertical className="size-[14px]" aria-hidden="true" />
               </div>
 
               {videoPhase === 'ready' && (
                 <>
-                  <div className="cap-mode-well" role="group" aria-label="录制格式">
+                  <div className="cap-mode-well" role="group" aria-label={t('record.formatAria')}>
                     <button
                       type="button"
                       className={`cap-mode-btn ${recordFormat === 'video' ? 'is-active' : ''}`}
                       onClick={() => setRecordFormat('video')}
                     >
                       <Video className="size-[12.5px]" aria-hidden="true" />
-                      <span>视频</span>
+                      <span>{t('record.video')}</span>
                     </button>
                     <button
                       type="button"
@@ -2913,7 +2938,7 @@ export default function CaptureOverlay() {
 
                   <span className="cap-vsep" />
 
-                  <div className="cap-mode-well" role="group" aria-label="帧率">
+                  <div className="cap-mode-well" role="group" aria-label={t('record.fpsAria')}>
                     {recordFormat === 'video' ? (
                       <>
                         <button
@@ -2959,8 +2984,8 @@ export default function CaptureOverlay() {
                         type="button"
                         className="cap-tbtn is-danger"
                         onClick={close}
-                        data-tip="取消 (Esc)"
-                        aria-label="取消"
+                        data-tip={t('tool.cancelTip')}
+                        aria-label={t('common.cancel')}
                       >
                         <X className="size-[14.5px]" aria-hidden="true" />
                       </button>
@@ -2973,10 +2998,12 @@ export default function CaptureOverlay() {
                       <Video className="size-[13.5px]" aria-hidden="true" />
                       <span>
                         {recordDelaySec > 0
-                          ? `${recordDelaySec}s 后${recordFormat === 'gif' ? '录 GIF' : '录制'}`
+                          ? recordFormat === 'gif'
+                            ? t('record.startAfterDelayGif', { sec: recordDelaySec })
+                            : t('record.startAfterDelayVideo', { sec: recordDelaySec })
                           : recordFormat === 'gif'
-                            ? '开始录 GIF'
-                            : '开始录制'}
+                            ? t('record.startGif')
+                            : t('record.startVideo')}
                       </span>
                     </button>
                   </div>
@@ -2987,7 +3014,7 @@ export default function CaptureOverlay() {
                 <>
                   <div className="cap-rec-status-pill">
                     <span className="cap-rec-dot is-paused" />
-                    <span>即将开始录制</span>
+                    <span>{t('record.startingSoon')}</span>
                     <span className="font-mono text-[12.5px] font-semibold tabular-nums text-[var(--cap-accent)]">
                       {countdownLeft}s
                     </span>
@@ -3002,7 +3029,7 @@ export default function CaptureOverlay() {
                       onClick={cancelVideoCountdown}
                     >
                       <X className="size-[13px]" aria-hidden="true" />
-                      <span>取消倒计时</span>
+                      <span>{t('record.cancelCountdown')}</span>
                     </button>
                   </div>
                 </>
@@ -3016,7 +3043,7 @@ export default function CaptureOverlay() {
                       {formatDurationClock(recordElapsedMs)}
                     </span>
                     {videoPhase === 'paused' && (
-                      <span className="text-[11px] text-[var(--cap-ink-sec)]">已暂停</span>
+                      <span className="text-[11px] text-[var(--cap-ink-sec)]">{t('record.paused')}</span>
                     )}
                   </div>
 
@@ -3028,8 +3055,8 @@ export default function CaptureOverlay() {
                         type="button"
                         className="cap-tbtn"
                         onClick={toggleVideoPause}
-                        data-tip={videoPhase === 'paused' ? '继续录制' : '暂停录制'}
-                        aria-label={videoPhase === 'paused' ? '继续录制' : '暂停录制'}
+                        data-tip={videoPhase === 'paused' ? t('record.resume') : t('record.pause')}
+                        aria-label={videoPhase === 'paused' ? t('record.resume') : t('record.pause')}
                       >
                         {videoPhase === 'paused' ? (
                           <Play className="size-[13.5px]" aria-hidden="true" />
@@ -3041,8 +3068,8 @@ export default function CaptureOverlay() {
                         type="button"
                         className="cap-tbtn is-danger"
                         onClick={close}
-                        data-tip="取消录制 (Esc)"
-                        aria-label="取消录制"
+                        data-tip={t('record.cancelTip')}
+                        aria-label={t('record.cancelAria')}
                       >
                         <X className="size-[14.5px]" aria-hidden="true" />
                       </button>
@@ -3053,7 +3080,7 @@ export default function CaptureOverlay() {
                       onClick={() => void finishVideoRecording()}
                     >
                       <Square className="size-[12px] fill-current" aria-hidden="true" />
-                      <span>结束录制</span>
+                      <span>{t('record.stop')}</span>
                     </button>
                   </div>
                 </>
@@ -3064,13 +3091,13 @@ export default function CaptureOverlay() {
             {videoPhase === 'ready' && (
               <div className="cap-bar-sub">
                 <div className="cap-sub-left">
-                  <span className="text-[11px] font-medium text-[var(--cap-ink-sec)]">清晰度</span>
-                  <div className="cap-tool-track" role="group" aria-label="录制清晰度">
+                  <span className="text-[11px] font-medium text-[var(--cap-ink-sec)]">{t('record.qualityLabel')}</span>
+                  <div className="cap-tool-track" role="group" aria-label={t('record.qualityAria')}>
                     {(
                       [
-                        { id: '480p', label: '标准 480p' },
-                        { id: '720p', label: '高清 720p' },
-                        { id: 'original', label: '原图' },
+                        { id: '480p', label: t('record.quality480p') },
+                        { id: '720p', label: t('record.quality720p') },
+                        { id: 'original', label: t('record.qualityOriginal') },
                       ] as const
                     ).map((opt) => (
                       <button
@@ -3088,18 +3115,18 @@ export default function CaptureOverlay() {
                 <div className="flex items-center gap-2">
                   <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--cap-ink-sec)]">
                     <Timer className="size-[12px]" aria-hidden="true" />
-                    <span>延迟</span>
+                    <span>{t('record.delayLabel')}</span>
                   </span>
-                  <div className="cap-tool-track" role="group" aria-label="延迟开始录制">
+                  <div className="cap-tool-track" role="group" aria-label={t('record.delayAria')}>
                     {([0, 3, 5] as const).map((sec) => (
                       <button
                         key={sec}
                         type="button"
                         className={`cap-sub-chip ${recordDelaySec === sec ? 'is-active' : ''}`}
                         onClick={() => setRecordDelaySec(sec)}
-                        title={sec === 0 ? '立即开始录制' : `延迟 ${sec} 秒后开始录制`}
+                        title={sec === 0 ? t('record.delayNowTitle') : t('record.delaySecTitle', { sec })}
                       >
-                        {sec === 0 ? '立即' : `${sec}s`}
+                        {sec === 0 ? t('record.delayNow') : `${sec}s`}
                       </button>
                     ))}
                   </div>
@@ -3136,8 +3163,8 @@ export default function CaptureOverlay() {
             <div className="cap-bar-main gap-2 px-3 py-2">
               <div
                 className={`cap-drag-grip ${dockDragging ? 'is-dragging' : ''}`}
-                title="拖拽移动工具栏"
-                aria-label="拖拽移动工具栏"
+                title={t('common.dragToolbar')}
+                aria-label={t('common.dragToolbar')}
               >
                 <GripVertical className="size-[14px]" aria-hidden="true" />
               </div>
@@ -3145,32 +3172,36 @@ export default function CaptureOverlay() {
               {scrollPhase === 'capturing' ? (
                 <div className="flex items-center gap-2 text-xs font-medium">
                   <span className="cap-scroll-dot" />
-                  <span>{scrollDrive === 'auto' ? '自动滚动拼接中' : '请滚动选区内容'}</span>
+                  <span>{scrollDrive === 'auto' ? t('scroll.autoHint') : t('scroll.manualHint')}</span>
                   <span className="font-mono text-[11px] text-[var(--cap-ink-sec)]">
-                    {scrollFrames} 帧 · {scrollSize.width}×{scrollSize.height}
+                    {t('scroll.framesStat', {
+                      frames: scrollFrames,
+                      width: scrollSize.width,
+                      height: scrollSize.height,
+                    })}
                   </span>
                 </div>
               ) : (
-                <span className="text-xs font-semibold">长截图</span>
+                <span className="text-xs font-semibold">{t('mode.scroll')}</span>
               )}
 
               <span className="cap-vsep" />
 
               {/* 手动滚动 / 自动滚动 开关 */}
-              <div className="cap-mode-well" role="group" aria-label="滚动方式">
+              <div className="cap-mode-well" role="group" aria-label={t('scroll.modeAria')}>
                 <button
                   type="button"
                   className={`cap-mode-btn ${scrollDrive === 'manual' ? 'is-active' : ''}`}
                   onClick={() => setScrollDrive('manual')}
                 >
-                  手动滚动
+                  {t('scroll.manual')}
                 </button>
                 <button
                   type="button"
                   className={`cap-mode-btn ${scrollDrive === 'auto' ? 'is-active' : ''}`}
                   onClick={() => setScrollDrive('auto')}
                 >
-                  自动滚动
+                  {t('scroll.auto')}
                 </button>
               </div>
 
@@ -3182,8 +3213,8 @@ export default function CaptureOverlay() {
                     type="button"
                     className="cap-tbtn is-danger"
                     onClick={close}
-                    data-tip="取消 (Esc)"
-                    aria-label="取消"
+                    data-tip={t('tool.cancelTip')}
+                    aria-label={t('common.cancel')}
                   >
                     <X className="size-[14.5px]" aria-hidden="true" />
                   </button>
@@ -3195,16 +3226,16 @@ export default function CaptureOverlay() {
                     onClick={() => void startScrollCapture()}
                   >
                     <ScrollText className="size-[13.5px]" aria-hidden="true" />
-                    <span>开始拼接</span>
+                    <span>{t('scroll.start')}</span>
                   </button>
                 ) : (
                   <button
                     type="button"
                     className="cap-cta-capsule"
-                    onClick={() => finishScrollCapture('长截图拼接完成')}
+                    onClick={() => finishScrollCapture(t('scroll.manualDone'))}
                   >
                     <Check className="size-[14px]" strokeWidth={2.4} aria-hidden="true" />
-                    <span>完成</span>
+                    <span>{t('common.done')}</span>
                   </button>
                 )}
               </div>
@@ -3246,22 +3277,26 @@ export default function CaptureOverlay() {
           <div className="cap-scroll-preview-card flex w-full max-w-lg flex-col gap-3 p-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <span className="cap-tool-tag">长截图</span>
+                <span className="cap-tool-tag">{t('mode.scroll')}</span>
                 <span className="font-mono text-xs text-[var(--cap-ink-sec)]">
-                  已拼接 {scrollFrames} 帧 · {scrollSize.width} × {scrollSize.height} px
+                  {t('scroll.previewStat', {
+                    frames: scrollFrames,
+                    width: scrollSize.width,
+                    height: scrollSize.height,
+                  })}
                 </span>
               </div>
               <button
                 type="button"
                 className="cap-tbtn is-danger"
                 onClick={close}
-                aria-label="关闭"
+                aria-label={t('common.close')}
               >
                 <X className="size-[15px]" aria-hidden="true" />
               </button>
             </div>
             <div className="max-h-[62vh] overflow-y-auto rounded-2xl border border-[var(--cap-hairline)] bg-[var(--cap-well-bg)] p-2">
-              <img src={scrollPreviewUrl} alt="长截图预览" className="mx-auto block h-auto max-w-full rounded-xl" />
+              <img src={scrollPreviewUrl} alt={t('scroll.previewAlt')} className="mx-auto block h-auto max-w-full rounded-xl" />
             </div>
             <div className="flex items-center justify-end gap-2">
               <div className="cap-action-well">
@@ -3269,8 +3304,8 @@ export default function CaptureOverlay() {
                   type="button"
                   className="cap-tbtn"
                   onClick={() => void pinScrollResult()}
-                  data-tip="置顶贴图"
-                  aria-label="置顶贴图"
+                  data-tip={t('common.pin')}
+                  aria-label={t('common.pin')}
                 >
                   <Pin className="size-[14.5px]" aria-hidden="true" />
                 </button>
@@ -3279,8 +3314,8 @@ export default function CaptureOverlay() {
                   className="cap-tbtn"
                   onClick={() => void saveScrollResult()}
                   disabled={saving}
-                  data-tip="保存 PNG"
-                  aria-label="保存 PNG"
+                  data-tip={t('common.savePng')}
+                  aria-label={t('common.savePng')}
                 >
                   <Download className="size-[14.5px]" aria-hidden="true" />
                 </button>
@@ -3288,8 +3323,8 @@ export default function CaptureOverlay() {
                   type="button"
                   className="cap-tbtn is-danger"
                   onClick={close}
-                  data-tip="取消"
-                  aria-label="取消"
+                  data-tip={t('common.cancel')}
+                  aria-label={t('common.cancel')}
                 >
                   <X className="size-[14.5px]" aria-hidden="true" />
                 </button>
@@ -3300,7 +3335,7 @@ export default function CaptureOverlay() {
                 onClick={() => void commitScrollResult('screenshot')}
               >
                 <Check className="size-[14px]" strokeWidth={2.4} aria-hidden="true" />
-                <span>复制完成</span>
+                <span>{t('scroll.copyDone')}</span>
               </button>
             </div>
           </div>
@@ -3336,27 +3371,30 @@ export default function CaptureOverlay() {
             <div className="cap-bar-main">
               <div
                 className={`cap-drag-grip ${dockDragging ? 'is-dragging' : ''}`}
-                title="拖拽移动工具栏"
-                aria-label="拖拽移动工具栏"
+                title={t('common.dragToolbar')}
+                aria-label={t('common.dragToolbar')}
               >
                 <GripVertical className="size-[14px]" aria-hidden="true" />
               </div>
 
-              <div ref={toolTrackRef} className="cap-tool-track" role="group" aria-label="标注与识别工具">
+              <div ref={toolTrackRef} className="cap-tool-track" role="group" aria-label={t('tool.groupAria')}>
                 <div ref={toolPillRef} className="cap-sliding-pill" style={{ opacity: 0 }} />
-                {TOOL_META.map(({ id, label, key, icon: Icon }) => (
-                  <button
-                    key={id}
-                    type="button"
-                    className={`cap-tbtn ${activeTool === id && ocrStatus === 'idle' ? 'is-active' : ''}`}
-                    onClick={() => selectTool(id)}
-                    data-tip={`${label} (${key})`}
-                    aria-label={label}
-                    aria-pressed={activeTool === id && ocrStatus === 'idle'}
-                  >
-                    <Icon className="size-[15.5px]" aria-hidden="true" />
-                  </button>
-                ))}
+                {TOOL_META.map(({ id, labelKey, key, icon: Icon }) => {
+                  const label = t(labelKey)
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      className={`cap-tbtn ${activeTool === id && ocrStatus === 'idle' ? 'is-active' : ''}`}
+                      onClick={() => selectTool(id)}
+                      data-tip={`${label} (${key})`}
+                      aria-label={label}
+                      aria-pressed={activeTool === id && ocrStatus === 'idle'}
+                    >
+                      <Icon className="size-[15.5px]" aria-hidden="true" />
+                    </button>
+                  )
+                })}
                 <span className="cap-vsep" />
                 {session.ocrEnabled && (
                   <button
@@ -3366,8 +3404,8 @@ export default function CaptureOverlay() {
                       if (ocrStatus === 'done' || ocrStatus === 'error') setOcrStatus('idle')
                       else void runInlineOcr()
                     }}
-                    data-tip="OCR 识字 (O)"
-                    aria-label="OCR 识字"
+                    data-tip={t('tool.ocrTip')}
+                    aria-label={t('tool.ocr')}
                     aria-pressed={ocrStatus !== 'idle'}
                   >
                     <ScanText className="size-[15.5px]" aria-hidden="true" />
@@ -3377,8 +3415,8 @@ export default function CaptureOverlay() {
                   type="button"
                   className={`cap-tbtn ${activeTool === 'eyedropper' && ocrStatus === 'idle' ? 'is-active' : ''}`}
                   onClick={() => selectTool('eyedropper')}
-                  data-tip="像素取色 (I)"
-                  aria-label="像素取色"
+                  data-tip={t('tool.eyedropperTip')}
+                  aria-label={t('tool.eyedropper')}
                   aria-pressed={activeTool === 'eyedropper' && ocrStatus === 'idle'}
                 >
                   <Pipette className="size-[15.5px]" aria-hidden="true" />
@@ -3390,8 +3428,8 @@ export default function CaptureOverlay() {
                 className="cap-tbtn"
                 onClick={undo}
                 disabled={!undoStack.length}
-                data-tip="撤销 (⌘Z)"
-                aria-label="撤销"
+                data-tip={t('tool.undoTip')}
+                aria-label={t('common.undo')}
               >
                 <Undo2 className="size-[15px]" aria-hidden="true" />
               </button>
@@ -3400,22 +3438,22 @@ export default function CaptureOverlay() {
                 className="cap-tbtn"
                 onClick={redo}
                 disabled={!redoStack.length}
-                data-tip="重做 (⌘Y)"
-                aria-label="重做"
+                data-tip={t('tool.redoTip')}
+                aria-label={t('common.redo')}
               >
                 <Redo2 className="size-[15px]" aria-hidden="true" />
               </button>
 
               <span className="cap-vsep" />
 
-              <div className="cap-right-cluster" role="group" aria-label="输出操作">
+              <div className="cap-right-cluster" role="group" aria-label={t('tool.outputGroupAria')}>
                 <div className="cap-action-well">
                   <button
                     type="button"
                     className="cap-tbtn"
                     onClick={() => void pinToDesktop()}
-                    data-tip="置顶贴图 (F3)"
-                    aria-label="置顶贴图"
+                    data-tip={t('tool.pinTip')}
+                    aria-label={t('common.pin')}
                   >
                     <Pin className="size-[14.5px]" aria-hidden="true" />
                   </button>
@@ -3424,8 +3462,8 @@ export default function CaptureOverlay() {
                     className="cap-tbtn"
                     onClick={() => void save()}
                     disabled={saving}
-                    data-tip="保存 PNG (⌘S)"
-                    aria-label="保存 PNG"
+                    data-tip={t('tool.savePngTip')}
+                    aria-label={t('common.savePng')}
                   >
                     <Download className="size-[14.5px]" aria-hidden="true" />
                   </button>
@@ -3433,8 +3471,8 @@ export default function CaptureOverlay() {
                     type="button"
                     className="cap-tbtn is-danger"
                     onClick={close}
-                    data-tip="取消 (Esc)"
-                    aria-label="取消"
+                    data-tip={t('tool.cancelTip')}
+                    aria-label={t('common.cancel')}
                   >
                     <X className="size-[14.5px]" aria-hidden="true" />
                   </button>
@@ -3443,10 +3481,10 @@ export default function CaptureOverlay() {
                   type="button"
                   className="cap-cta-capsule"
                   onClick={() => void finish()}
-                  title="复制并完成 (Enter)"
+                  title={t('tool.doneTip')}
                 >
                   <Check className="size-[14px]" strokeWidth={2.4} aria-hidden="true" />
-                  <span>完成</span>
+                  <span>{t('common.done')}</span>
                 </button>
               </div>
             </div>
@@ -3468,16 +3506,18 @@ export default function CaptureOverlay() {
                     />
                     <span>
                       {ocrStatus === 'running'
-                        ? (ocrLines.length > 0 ? `正在识别… 已出 ${ocrLines.length} 处` : '正在识别文字…')
+                        ? (ocrLines.length > 0
+                          ? t('ocr.runningWithCount', { count: ocrLines.length })
+                          : t('ocr.running'))
                         : ocrTranslateStatus === 'running'
-                          ? `正在译为${INLINE_TRANSLATE_TARGETS.find((t) => t.code === ocrTranslateTarget)?.label ?? '中'}…`
+                          ? t('ocr.translating', { lang: t(TARGET_LANG_LABEL_KEYS[ocrTranslateTarget]) })
                           : ocrStatus === 'done'
                             ? (ocrShowTranslation && ocrTranslations.length > 0
-                              ? `已译 ${ocrTranslations.filter(Boolean).length} 处`
+                              ? t('ocr.translatedCount', { count: ocrTranslations.filter(Boolean).length })
                               : ocrTranslateStatus === 'error'
-                                ? (ocrTranslateError || '翻译失败')
-                                : `已识别 ${ocrLines.length} 处文本`)
-                            : (ocrError || '识别失败')}
+                                ? (ocrTranslateError || t('ocr.translateFailed'))
+                                : t('ocr.recognizedCount', { count: ocrLines.length }))
+                            : (ocrError || t('ocr.failed'))}
                     </span>
                     {ocrStatus === 'done' && (
                       <>
@@ -3486,10 +3526,10 @@ export default function CaptureOverlay() {
                             <button
                               type="button"
                               className="cap-sub-chip"
-                              title="切换翻译目标语言"
+                              title={t('ocr.switchTargetTitle')}
                               onClick={cycleTranslateTarget}
                             >
-                              译→{INLINE_TRANSLATE_TARGETS.find((t) => t.code === ocrTranslateTarget)?.label ?? '中'}
+                              {t('ocr.targetPrefix', { lang: t(TARGET_LANG_LABEL_KEYS[ocrTranslateTarget]) })}
                             </button>
                             {ocrTranslateStatus === 'done' && ocrTranslations.length > 0 ? (
                               <button
@@ -3497,7 +3537,7 @@ export default function CaptureOverlay() {
                                 className={`cap-sub-chip ${ocrShowTranslation ? 'is-active' : ''}`}
                                 onClick={() => setOcrShowTranslation((v) => !v)}
                               >
-                                {ocrShowTranslation ? '原位译文' : '显示译文'}
+                                {ocrShowTranslation ? t('ocr.inlineTranslation') : t('ocr.showTranslation')}
                               </button>
                             ) : (
                               <button
@@ -3506,7 +3546,7 @@ export default function CaptureOverlay() {
                                 disabled={ocrTranslateStatus === 'running'}
                                 onClick={() => void runInlineTranslate()}
                               >
-                                {ocrTranslateStatus === 'running' ? '翻译中…' : '翻译'}
+                                {ocrTranslateStatus === 'running' ? t('ocr.translatingBtn') : t('ocr.translateBtn')}
                               </button>
                             )}
                           </>
@@ -3516,7 +3556,7 @@ export default function CaptureOverlay() {
                           className="cap-sub-chip"
                           onClick={() => void runInlineOcr()}
                         >
-                          重新识别
+                          {t('ocr.reRecognize')}
                         </button>
                         {!ocrShowTranslation && (
                           <button
@@ -3524,7 +3564,7 @@ export default function CaptureOverlay() {
                             className={`cap-sub-chip ${ocrShowBoxes ? 'is-active' : ''}`}
                             onClick={() => setOcrShowBoxes((v) => !v)}
                           >
-                            文本高亮
+                            {t('ocr.highlightBoxes')}
                           </button>
                         )}
                         {ocrText && (
@@ -3539,12 +3579,16 @@ export default function CaptureOverlay() {
                               copyTextSafe(content)
                               showToast(
                                 useTranslated
-                                  ? `已复制全部 ${ocrTranslations.filter((t) => t.trim()).length} 处译文`
-                                  : `已复制全部 ${ocrLines.length} 处识别文本`,
+                                  ? t('ocr.copiedAllTranslationsToast', {
+                                      count: ocrTranslations.filter((item) => item.trim()).length,
+                                    })
+                                  : t('ocr.copiedAllTextToast', { count: ocrLines.length }),
                               )
                             }}
                           >
-                            {ocrShowTranslation && ocrTranslations.length > 0 ? '复制译文' : '复制全部'}
+                            {ocrShowTranslation && ocrTranslations.length > 0
+                              ? t('ocr.copyAllTranslations')
+                              : t('ocr.copyAllText')}
                           </button>
                         )}
                       </>
@@ -3561,7 +3605,7 @@ export default function CaptureOverlay() {
                         setOcrTranslateError('')
                       }}
                     >
-                      关闭
+                      {t('common.close')}
                     </button>
                   </div>
                 ) : activeTool === 'mosaic' ? (
@@ -3572,18 +3616,18 @@ export default function CaptureOverlay() {
                         className={`cap-sub-chip ${mosaicMode === 'pixel' ? 'is-active' : ''}`}
                         onClick={() => setMosaicMode('pixel')}
                       >
-                        像素打码
+                        {t('style.pixelMosaic')}
                       </button>
                       <button
                         type="button"
                         className={`cap-sub-chip ${mosaicMode === 'blur' ? 'is-active' : ''}`}
                         onClick={() => setMosaicMode('blur')}
                       >
-                        高斯模糊
+                        {t('style.gaussianBlur')}
                       </button>
                     </div>
                     <label className="cap-fx-item text-[11.5px] text-[var(--cap-ink-sec)]">
-                      <span>粒度</span>
+                      <span>{t('style.granularity')}</span>
                       <input
                         type="range"
                         min={6}
@@ -3613,7 +3657,7 @@ export default function CaptureOverlay() {
 
                     <span className="cap-vsep" style={{ height: 14 }} />
 
-                    <div className="cap-size-track" role="group" aria-label="线宽">
+                    <div className="cap-size-track" role="group" aria-label={t('style.strokeWidthAria')}>
                       <div
                         className="cap-size-slider"
                         style={{ transform: `translateX(${strokeSizeIdx * 25}px)` }}
@@ -3624,7 +3668,7 @@ export default function CaptureOverlay() {
                           type="button"
                           className={`cap-size-btn ${strokeWidth === w ? 'is-active' : ''}`}
                           onClick={() => setStrokeWidth(w)}
-                          aria-label={`粗细 ${idx + 1}`}
+                          aria-label={t('style.strokeWidthItem', { index: idx + 1 })}
                         >
                           <span
                             className="cap-size-dot"
@@ -3641,14 +3685,14 @@ export default function CaptureOverlay() {
                           className={`cap-sub-chip ${fillStyle === 'outline' ? 'is-active' : ''}`}
                           onClick={() => setFillStyle('outline')}
                         >
-                          描边
+                          {t('style.stroke')}
                         </button>
                         <button
                           type="button"
                           className={`cap-sub-chip ${fillStyle === 'filled' ? 'is-active' : ''}`}
                           onClick={() => setFillStyle('filled')}
                         >
-                          填充
+                          {t('style.fill')}
                         </button>
                       </div>
                     )}
@@ -3658,7 +3702,7 @@ export default function CaptureOverlay() {
 
               <div className="cap-fx-inline">
                 <label className="cap-fx-item">
-                  <span>圆角</span>
+                  <span>{t('style.cornerRadius')}</span>
                   <input
                     className="cap-slim-range"
                     type="range"
@@ -3670,7 +3714,7 @@ export default function CaptureOverlay() {
                   <span className="cap-fx-val">{cornerRadius}px</span>
                 </label>
                 <label className="cap-fx-item">
-                  <span>阴影</span>
+                  <span>{t('style.shadow')}</span>
                   <input
                     className="cap-slim-range"
                     type="range"

@@ -1,6 +1,6 @@
 {
   "name": "electron-capture-kit",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Production-grade Electron screen capture, annotation, pin-to-screen, scrolling screenshot, and region video/GIF recording toolkit.",
   "main": "dist/main/index.js",
   "types": "dist/main/index.d.ts",
@@ -27,6 +27,7 @@
     "build:preload": "tsc -p tsconfig.preload.json",
     "build:renderer": "vite build",
     "build:native": "cd native && node-gyp rebuild",
+    "build:native:universal": "node scripts/build-native-universal.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.main.json && tsc --noEmit -p tsconfig.preload.json && tsc --noEmit -p tsconfig.json",
     "clean": "rm -rf dist"
   },

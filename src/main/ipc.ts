@@ -19,6 +19,8 @@ import {
 import type { CaptureSessionController } from './session'
 import type {
   CaptureDestination,
+  CaptureLocale,
+  CaptureMessages,
   CaptureRect,
   CaptureSettingsStore,
   CaptureStyleSettings,
@@ -34,6 +36,7 @@ export interface CaptureIpcDeps {
   session: CaptureSessionController
   previewDeps: RecordingPreviewDeps
   settingsStore: CaptureSettingsStore
+  getI18n: () => { locale: CaptureLocale; messages: CaptureMessages }
   sendScrollWheel?: (x: number, y: number, deltaY: number) => void
   ocrProvider?: OcrProvider
   translateProvider?: InlineTranslateProvider
@@ -63,7 +66,15 @@ const HANDLED_CHANNELS = [
 ] as const
 
 export function registerCaptureIpc(deps: CaptureIpcDeps): () => void {
-  const { session, previewDeps, settingsStore, sendScrollWheel, ocrProvider, translateProvider } = deps
+  const {
+    session,
+    previewDeps,
+    settingsStore,
+    getI18n,
+    sendScrollWheel,
+    ocrProvider,
+    translateProvider,
+  } = deps
 
   const isOverlaySender = (sender: Electron.WebContents): boolean =>
     Boolean(session.getWindow() && sender === session.getWindow()?.webContents)
@@ -133,10 +144,11 @@ export function registerCaptureIpc(deps: CaptureIpcDeps): () => void {
 
   ipcMain.handle('eck:save-png', async (event, png: ArrayBuffer) => {
     if (!isOverlaySender(event.sender)) return null
+    const { messages } = getI18n()
     const result = await dialog.showSaveDialog({
-      title: '保存截图',
+      title: messages['dialog.saveScreenshotTitle'],
       defaultPath: 'screenshot.png',
-      filters: [{ name: 'PNG 图片', extensions: ['png'] }],
+      filters: [{ name: messages['dialog.pngFilterName'], extensions: ['png'] }],
     })
     if (result.canceled || !result.filePath) return null
     await fs.promises.writeFile(result.filePath, Buffer.from(png))
@@ -156,17 +168,21 @@ export function registerCaptureIpc(deps: CaptureIpcDeps): () => void {
     ) => {
       if (!isOverlaySender(event.sender)) return null
       const ext = payload.format
+      const { messages } = getI18n()
       const filterMap: Record<RecordingMediaFormat, { name: string; extensions: string[] }> = {
-        mp4: { name: 'MP4 视频', extensions: ['mp4'] },
-        webm: { name: 'WebM 视频', extensions: ['webm'] },
-        gif: { name: 'GIF 动图', extensions: ['gif'] },
+        mp4: { name: messages['dialog.mp4FilterName'], extensions: ['mp4'] },
+        webm: { name: messages['dialog.webmFilterName'], extensions: ['webm'] },
+        gif: { name: messages['dialog.gifFilterName'], extensions: ['gif'] },
       }
       const now = new Date()
       const pad = (n: number) => String(n).padStart(2, '0')
       const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
       const defaultPath = payload.defaultName || `recording-${stamp}.${ext}`
       const result = await dialog.showSaveDialog({
-        title: ext === 'gif' ? '保存 GIF 动图' : '保存录屏视频',
+        title:
+          ext === 'gif'
+            ? messages['dialog.saveGifTitle']
+            : messages['dialog.saveVideoTitle'],
         defaultPath,
         filters: [filterMap[ext]],
       })
@@ -220,7 +236,12 @@ export function registerCaptureIpc(deps: CaptureIpcDeps): () => void {
     ) => {
       if (!isOverlaySender(event.sender)) return
       session.cancel('贴图置顶', payload.sessionId)
-      openPinnedCaptureWindow(payload)
+      const i18n = getI18n()
+      openPinnedCaptureWindow({
+        ...payload,
+        locale: i18n.locale,
+        messages: i18n.messages,
+      })
     },
   )
 

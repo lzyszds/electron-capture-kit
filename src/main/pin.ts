@@ -1,4 +1,5 @@
 import { BrowserWindow, screen } from 'electron'
+import { resolveCaptureMessages, type CaptureLocale, type CaptureMessages } from '../shared/i18n'
 
 const activePinWindows = new Set<BrowserWindow>()
 
@@ -8,11 +9,25 @@ export interface PinCapturePayload {
   y: number
   width: number
   height: number
+  locale?: CaptureLocale
+  messages?: Partial<CaptureMessages>
 }
 
-function buildPinHtml(dataUrl: string): string {
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+}
+
+function buildPinHtml(dataUrl: string, locale: string, messages: CaptureMessages): string {
+  const langAttr = escapeHtml(locale || 'zh-CN')
+  const ghostText = escapeHtml(messages['pin.ghost'])
+  const closeTitle = escapeHtml(messages['pin.closeTitle'])
   return `<!doctype html>
-<html lang="zh-CN">
+<html lang="${langAttr}">
 <head>
 <meta charset="utf-8" />
 <style>
@@ -74,8 +89,8 @@ function buildPinHtml(dataUrl: string): string {
   <div class="wrap" id="wrap">
     <img src="${dataUrl}" alt="" draggable="false" />
     <div class="hud">
-      <button type="button" id="ghostBtn">半透明</button>
-      <button type="button" class="close" id="closeBtn" title="关闭贴图">×</button>
+      <button type="button" id="ghostBtn">${ghostText}</button>
+      <button type="button" class="close" id="closeBtn" title="${closeTitle}">×</button>
     </div>
   </div>
   <script>
@@ -155,8 +170,11 @@ export function openPinnedCaptureWindow(payload: PinCapturePayload): void {
     if (!win.isDestroyed()) win.showInactive()
   })
 
+  const messages = resolveCaptureMessages(payload.locale, payload.messages)
   const dataUrl = `data:image/png;base64,${pngBuffer.toString('base64')}`
-  void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildPinHtml(dataUrl))}`)
+  void win.loadURL(
+    `data:text/html;charset=utf-8,${encodeURIComponent(buildPinHtml(dataUrl, payload.locale ?? 'zh-CN', messages))}`,
+  )
 }
 
 export function closeAllPinnedCaptureWindows(): void {

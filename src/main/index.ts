@@ -10,9 +10,24 @@ import {
 } from './protocol'
 import { closeRecordingPreviewWindow } from './recordingPreview'
 import { CaptureSessionController } from './session'
+import {
+  createCaptureTranslator,
+  EN_MESSAGES,
+  formatCaptureMessage,
+  getRegisteredCaptureLocales,
+  normalizeBuiltInLocale,
+  registerCaptureLocale,
+  registerCaptureLocales,
+  resolveCaptureMessages,
+  unregisterCaptureLocale,
+  ZH_CN_MESSAGES,
+} from '../shared/i18n'
 import type {
   CaptureDestination,
   CaptureKitOptions,
+  CaptureLocale,
+  CaptureLocalePack,
+  CaptureMessages,
   CaptureSettingsStore,
   CaptureStyleSettings,
   CaptureThemeConfig,
@@ -21,6 +36,18 @@ import type {
 
 export { registerCaptureProtocol, DEFAULT_CAPTURE_PROTOCOL_SCHEME }
 export { openPinnedCaptureWindow, closeAllPinnedCaptureWindows, type PinCapturePayload }
+export {
+  ZH_CN_MESSAGES,
+  EN_MESSAGES,
+  registerCaptureLocale,
+  registerCaptureLocales,
+  unregisterCaptureLocale,
+  getRegisteredCaptureLocales,
+  normalizeBuiltInLocale,
+  resolveCaptureMessages,
+  formatCaptureMessage,
+  createCaptureTranslator,
+}
 export * from '../shared/types'
 
 export interface ScreenCaptureKit {
@@ -97,6 +124,22 @@ export function createScreenCapture(options: CaptureKitOptions = {}): ScreenCapt
   const settingsStore = options.settingsStore ?? createMemorySettingsStore()
   const readTheme = (): ResolvedCaptureTheme =>
     resolveThemeConfig(options.getTheme ? options.getTheme() : options.theme)
+  const localLocalePacks = options.locales?.length
+    ? new Map<string, CaptureLocalePack>(
+        options.locales.map((pack) => [
+          pack.locale.trim().toLowerCase().replace(/_/g, '-'),
+          pack,
+        ]),
+      )
+    : undefined
+  const readI18n = (): { locale: CaptureLocale; messages: CaptureMessages } => {
+    const locale = options.getLocale ? options.getLocale() : (options.locale ?? 'zh-CN')
+    const overrides = options.getMessages ? options.getMessages(locale) : options.messages
+    return {
+      locale,
+      messages: resolveCaptureMessages(locale, overrides, localLocalePacks),
+    }
+  }
   let memoryHideMainWindow = false
   const getHideMainWindow = options.getHideMainWindow ?? (() => memoryHideMainWindow)
   const setHideMainWindow =
@@ -115,12 +158,17 @@ export function createScreenCapture(options: CaptureKitOptions = {}): ScreenCapt
     getMainWindow: options.getMainWindow,
     getHideMainWindow,
     setHideMainWindow,
+    hideMainWindow: options.hideMainWindow,
+    restoreMainWindow: options.restoreMainWindow,
+    ensurePermission: options.ensurePermission,
+    grabDisplay: options.grabDisplay,
     applyNonActivating: addon?.makeNonActivating,
     disableWindowAnimation: addon?.disableWindowAnimation,
     prepareNonActivatingPanel: addon?.prepareNonActivatingPanel,
     showNonActivatingPanel: addon?.showNonActivatingPanel,
-    listVisibleWindows: addon?.listVisibleWindows,
+    listVisibleWindows: options.listVisibleWindows ?? addon?.listVisibleWindows,
     getTheme: readTheme,
+    getI18n: readI18n,
     onCapture: options.onCapture,
     onCancel: options.onCancel,
     logger: options.logger,
@@ -130,10 +178,12 @@ export function createScreenCapture(options: CaptureKitOptions = {}): ScreenCapt
     session,
     previewDeps: {
       getTheme: readTheme,
+      getI18n: readI18n,
       preloadPath,
       previewHtmlPath,
     },
     settingsStore,
+    getI18n: readI18n,
     sendScrollWheel: addon?.sendScrollWheel,
     ocrProvider: options.ocrProvider,
     translateProvider: options.translateProvider,

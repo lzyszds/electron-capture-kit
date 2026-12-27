@@ -28,10 +28,17 @@ export function loadNativeCaptureAddon(customPath?: string): NativeCaptureAddon 
   if (resourcesPath) {
     candidates.push(path.join(resourcesPath, 'native', 'nonactivating.node'))
   }
-  candidates.push(
+  const localCandidates = [
     path.resolve(__dirname, '../../native/build/Release/nonactivating.node'),
     path.resolve(__dirname, '../../../native/build/Release/nonactivating.node'),
-  )
+  ]
+  for (const p of localCandidates) {
+    // 兼容打包进 app.asar 后 electron-builder asarUnpack 解包到 app.asar.unpacked 的路径
+    if (p.includes('app.asar') && !p.includes('app.asar.unpacked')) {
+      candidates.push(p.replace('app.asar', 'app.asar.unpacked'))
+    }
+    candidates.push(p)
+  }
 
   for (const candidate of candidates) {
     try {

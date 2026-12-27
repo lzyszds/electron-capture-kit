@@ -8,14 +8,21 @@ import {
   screen,
   shell,
   systemPreferences,
+  type Display,
   type WebContents,
 } from 'electron'
-import { grabDisplayAtCursor, grabDisplayById } from './grab'
+import { grabDisplayAtCursor, grabDisplayById, type CustomGrabDisplay } from './grab'
 import {
   clearCaptureProtocolSession,
   getCaptureProtocolScheme,
   setCaptureProtocolSession,
 } from './protocol'
+import {
+  formatCaptureMessage,
+  resolveCaptureMessages,
+  type CaptureLocale,
+  type CaptureMessages,
+} from '../shared/i18n'
 import type {
   CaptureDestination,
   CaptureOverlaySession,
@@ -36,12 +43,17 @@ export interface CaptureSessionDeps {
   getMainWindow?: () => BrowserWindow | null
   getHideMainWindow?: () => boolean
   setHideMainWindow?: (enabled: boolean) => void
+  hideMainWindow?: (win: BrowserWindow) => boolean | void | Promise<boolean | void>
+  restoreMainWindow?: (win: BrowserWindow) => void | Promise<void>
+  ensurePermission?: () => boolean | Promise<boolean>
+  grabDisplay?: CustomGrabDisplay
   applyNonActivating?: (handle: Buffer) => void
   disableWindowAnimation?: (handle: Buffer) => void
   prepareNonActivatingPanel?: (handle: Buffer) => void
   showNonActivatingPanel?: (handle: Buffer) => void
-  listVisibleWindows?: () => CaptureWindowRect[]
+  listVisibleWindows?: () => CaptureWindowRect[] | Promise<CaptureWindowRect[]>
   getTheme?: () => ResolvedCaptureTheme
+  getI18n?: () => { locale: CaptureLocale; messages: CaptureMessages }
   onCapture?: (result: CaptureResult) => boolean | void | Promise<boolean | void>
   onCancel?: (reason: string) => void
   logger?: (...args: unknown[]) => void
@@ -57,6 +69,8 @@ interface ActiveSession {
   window: BrowserWindow
   loadTimer: ReturnType<typeof setTimeout>
   mainWindowHiddenByCapture: boolean
+  locale: CaptureLocale
+  messages: CaptureMessages
 }
 
 const OVERLAY_LOAD_TIMEOUT_MS = 10_000
@@ -97,31 +111,58 @@ export class CaptureSessionController {
     return window && !window.isDestroyed() ? window : null
   }
 
+  private readI18n(): { locale: CaptureLocale; messages: CaptureMessages } {
+    if (this.deps.getI18n) return this.deps.getI18n()
+    return { locale: 'zh-CN', messages: resolveCaptureMessages('zh-CN') }
+  }
+
+  private async hideHostMainWindow(win: BrowserWindow): Promise<boolean> {
+    if (this.deps.hideMainWindow) {
+      const result = await this.deps.hideMainWindow(win)
+      return result !== false
+    }
+    if (!win.isVisible()) return false
+    win.hide()
+    return true
+  }
+
+  private async restoreHostMainWindow(win: BrowserWindow): Promise<void> {
+    if (this.deps.restoreMainWindow) {
+      await this.deps.restoreMainWindow(win)
+      return
+    }
+    if (!win.isVisible()) {
+      win.showInactive()
+    }
+  }
+
   async open(destination: CaptureDestination = 'screenshot'): Promise<void> {
     if (this.opening || this.active || this.quitting) return
     this.opening = true
+    const i18n = this.readI18n()
     try {
       if (process.platform !== 'darwin' && process.platform !== 'win32') {
-        throw new Error('截图仅支持 macOS 和 Windows')
+        throw new Error(i18n.messages['error.unsupportedPlatform'])
       }
-      if (!(await this.ensureScreenPermission())) return
+      if (!(await this.ensureScreenPermission(i18n.messages))) return
       let mainWindowHiddenByCapture = false
       if (this.deps.getHideMainWindow?.()) {
         const mainWin = this.deps.getMainWindow?.()
-        if (mainWin && !mainWin.isDestroyed() && mainWin.isVisible()) {
-          mainWin.hide()
-          mainWindowHiddenByCapture = true
-          // 给 WindowServer / DWM 一帧时间将主窗口从合成帧移除，避免截进底图
-          await waitMs(HIDE_MAIN_SETTLE_MS)
+        if (mainWin && !mainWin.isDestroyed()) {
+          mainWindowHiddenByCapture = await this.hideHostMainWindow(mainWin)
+          if (mainWindowHiddenByCapture) {
+            // 给 WindowServer / DWM 一帧时间将主窗口从合成帧移除，避免截进底图
+            await waitMs(HIDE_MAIN_SETTLE_MS)
+          }
         }
       }
-      const shot = await grabDisplayAtCursor()
-      const windows = this.collectDisplayWindows(shot.bounds)
+      const shot = await grabDisplayAtCursor(this.deps.grabDisplay)
+      const windows = await this.collectDisplayWindows(shot.bounds)
       const sessionId = randomUUID()
       const window = this.ensureOverlayWindow(shot.bounds)
       this.applyOverlayBounds(window, shot.bounds)
       const loadTimer = setTimeout(() => {
-        this.fail(new Error('截图界面加载超时，请重试'))
+        this.fail(new Error(i18n.messages['error.overlayTimeout']))
       }, OVERLAY_LOAD_TIMEOUT_MS)
       this.active = {
         id: sessionId,
@@ -133,6 +174,8 @@ export class CaptureSessionController {
         window,
         loadTimer,
         mainWindowHiddenByCapture,
+        locale: i18n.locale,
+        messages: i18n.messages,
       }
       setCaptureProtocolSession(sessionId, [shot])
       if (process.platform === 'darwin' && this.deps.prepareNonActivatingPanel) {
@@ -150,7 +193,7 @@ export class CaptureSessionController {
       if (!this.quitting) {
         await dialog.showMessageBox({
           type: 'error',
-          message: '截图失败',
+          message: i18n.messages['error.captureFailedTitle'],
           detail: error instanceof Error ? error.message : String(error),
         })
       }
@@ -211,7 +254,7 @@ export class CaptureSessionController {
       if (!this.quitting) {
         await dialog.showMessageBox({
           type: 'error',
-          message: '截图交付失败',
+          message: active.messages['error.deliverFailedTitle'],
           detail: error instanceof Error ? error.message : String(error),
         })
       }
@@ -246,14 +289,16 @@ export class CaptureSessionController {
       let changedVisibility = false
 
       if (next) {
-        if (mainWin && !mainWin.isDestroyed() && mainWin.isVisible()) {
-          mainWin.hide()
-          active.mainWindowHiddenByCapture = true
-          changedVisibility = true
+        if (mainWin && !mainWin.isDestroyed()) {
+          const hid = await this.hideHostMainWindow(mainWin)
+          if (hid) {
+            active.mainWindowHiddenByCapture = true
+            changedVisibility = true
+          }
         }
       } else if (active.mainWindowHiddenByCapture) {
         if (mainWin && !mainWin.isDestroyed()) {
-          mainWin.showInactive()
+          await this.restoreHostMainWindow(mainWin)
           changedVisibility = true
         }
         active.mainWindowHiddenByCapture = false
@@ -264,11 +309,11 @@ export class CaptureSessionController {
         try {
           await waitMs(HIDE_MAIN_SETTLE_MS)
           if (this.active?.id !== active.id || active.window.isDestroyed()) return next
-          const nextShot = await grabDisplayById(active.shot.displayId)
+          const nextShot = await grabDisplayById(active.shot.displayId, this.deps.grabDisplay)
           if (this.active?.id !== active.id || active.window.isDestroyed()) return next
           active.shot = nextShot
           active.shotRev += 1
-          active.windows = this.collectDisplayWindows(nextShot.bounds)
+          active.windows = await this.collectDisplayWindows(nextShot.bounds)
           setCaptureProtocolSession(active.id, [nextShot])
         } finally {
           if (!active.window.isDestroyed()) {
@@ -298,10 +343,11 @@ export class CaptureSessionController {
     this.setQuitting(true)
   }
 
-  private collectDisplayWindows(bounds: Electron.Rectangle): CaptureWindowRect[] {
-    if (process.platform !== 'darwin' || !this.deps.listVisibleWindows) return []
+  private async collectDisplayWindows(bounds: Electron.Rectangle): Promise<CaptureWindowRect[]> {
+    if (!this.deps.listVisibleWindows) return []
     try {
-      const raw = this.deps.listVisibleWindows()
+      const raw = await this.deps.listVisibleWindows()
+      if (!Array.isArray(raw)) return []
       const clipped: CaptureWindowRect[] = []
       for (const item of raw) {
         const left = Math.max(0, item.x - bounds.x)
@@ -338,6 +384,8 @@ export class CaptureSessionController {
       shotUrl: `${scheme}://${active.id}/${active.shot.displayId}.png${revSuffix}`,
       windows: active.windows,
       theme: this.deps.getTheme?.() ?? { mode: 'light' },
+      locale: active.locale,
+      messages: active.messages,
       hideMainWindow: Boolean(this.deps.getHideMainWindow?.()),
       canHideMainWindow: Boolean(this.deps.getMainWindow),
       ocrEnabled: Boolean(this.deps.ocrEnabled),
@@ -369,8 +417,8 @@ export class CaptureSessionController {
     }
     if (shouldRestoreMain) {
       const mainWin = this.deps.getMainWindow?.()
-      if (mainWin && !mainWin.isDestroyed() && !mainWin.isVisible()) {
-        mainWin.showInactive()
+      if (mainWin && !mainWin.isDestroyed()) {
+        void this.restoreHostMainWindow(mainWin)
       }
     }
   }
@@ -394,7 +442,7 @@ export class CaptureSessionController {
     if (!this.quitting) {
       void dialog.showMessageBox({
         type: 'error',
-        message: '截图界面加载失败',
+        message: active.messages['error.overlayLoadFailedTitle'],
         detail: error.message,
       })
     }
@@ -490,7 +538,9 @@ export class CaptureSessionController {
         this.overlayWindow = null
         this.overlayLoaded = false
       }
-      if (this.active?.window === window) this.fail(new Error('截图渲染进程已退出'))
+      if (this.active?.window === window) {
+        this.fail(new Error(this.active.messages['error.rendererGone']))
+      }
     })
     window.webContents.on('did-finish-load', () => {
       if (this.overlayWindow !== window || window.isDestroyed()) return
@@ -501,20 +551,25 @@ export class CaptureSessionController {
     })
   }
 
-  private async ensureScreenPermission(): Promise<boolean> {
+  private async ensureScreenPermission(messages: CaptureMessages): Promise<boolean> {
+    if (this.deps.ensurePermission) {
+      return Boolean(await this.deps.ensurePermission())
+    }
     if (process.platform !== 'darwin') return true
     const status = systemPreferences.getMediaAccessStatus('screen')
     if (status === 'granted') return true
     if (status === 'denied' || status === 'restricted') {
       const locked = status === 'restricted'
-      const displayName = this.deps.appName || app.getName() || '本应用'
+      const displayName = this.deps.appName || app.getName() || 'App'
       const { response } = await dialog.showMessageBox({
         type: 'warning',
-        message: '需要「屏幕录制」权限才能截图',
+        message: messages['permission.screenTitle'],
         detail: locked
-          ? '当前系统策略限制了屏幕录制权限，无法授权。'
-          : `请在系统设置 → 隐私与安全性 → 屏幕录制里勾选 ${displayName}，然后重试。`,
-        buttons: locked ? ['知道了'] : ['打开设置', '取消'],
+          ? messages['permission.screenRestricted']
+          : formatCaptureMessage(messages['permission.screenDenied'], { appName: displayName }),
+        buttons: locked
+          ? [messages['permission.gotIt']]
+          : [messages['permission.openSettings'], messages['common.cancel']],
         defaultId: 0,
         cancelId: locked ? 0 : 1,
       })

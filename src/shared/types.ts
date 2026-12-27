@@ -1,3 +1,13 @@
+import type { CaptureLocale, CaptureLocalePack, CaptureMessages } from './i18n'
+
+export type {
+  CaptureBuiltInLocale,
+  CaptureLocale,
+  CaptureLocalePack,
+  CaptureMessages,
+  CaptureTranslator,
+} from './i18n'
+
 export type CaptureDestination = 'screenshot' | 'translate' | (string & {})
 
 export type CaptureThemeMode = 'light' | 'dark' | 'system'
@@ -79,6 +89,8 @@ export interface CaptureOverlaySession {
   shotUrl: string
   windows?: CaptureWindowRect[]
   theme?: ResolvedCaptureTheme
+  locale?: CaptureLocale
+  messages?: CaptureMessages
   hideMainWindow?: boolean
   canHideMainWindow?: boolean
   ocrEnabled?: boolean
@@ -164,6 +176,8 @@ export interface RecordingPreviewMeta {
   pendingGifEncoding?: boolean
   frameCount?: number
   theme: ResolvedCaptureTheme
+  locale?: CaptureLocale
+  messages?: CaptureMessages
 }
 
 export interface CaptureSettingsStore {
@@ -213,9 +227,58 @@ export interface CaptureKitOptions {
    */
   onCancel?: (reason: string) => void
   /**
+   * 静态语言设置（默认 'zh-CN'，默认内置 'zh-CN' 与 'en'；其他语言可通过 locales 插件或 registerCaptureLocale 按需注册）。
+   * 若需随宿主应用语言动态切换，请使用 getLocale。
+   */
+  locale?: CaptureLocale
+  /**
+   * 动态读取当前语言（每次唤起截图、贴图或录屏预览窗时调用，优先级高于 locale）。
+   */
+  getLocale?: () => CaptureLocale
+  /**
+   * 插件式挂载额外语言包（仅作用于当前实例，也可调用 registerCaptureLocale 全局注册）。
+   */
+  locales?: readonly CaptureLocalePack[]
+  /**
+   * 静态文案覆盖字典（最高优先级，可用于微调局部文案）。
+   */
+  messages?: Partial<CaptureMessages>
+  /**
+   * 动态文案覆盖字典（优先级高于 messages）。
+   */
+  getMessages?: (locale: string) => Partial<CaptureMessages> | undefined
+  /**
+   * 可选：自定义屏幕录制权限前置校验（返回 false 时中止本次截图，不再弹出内置权限对话框）。
+   * 适合宿主已有自定义 TCC 预检（如 CoreGraphics CGPreflightScreenCaptureAccess）或权限引导窗的场景。
+   */
+  ensurePermission?: () => boolean | Promise<boolean>
+  /**
+   * 可选：自定义全屏抓图实现（返回该显示器的原始 PNG Buffer；返回 null 或抛错时自动回退到内置抓屏）。
+   * 例如在 Windows 上接入 node-screenshots 以保留窗口阴影。
+   */
+  grabDisplay?: (
+    display: import('electron').Display,
+  ) => Buffer | null | Promise<Buffer | null>
+  /**
+   * 可选：自定义可见窗口枚举（返回全局 DIP 坐标下的窗口列表，按 Z 序从前到后排列）。
+   * 传入后在 macOS 与 Windows 上均会启用窗口自动吸附（覆盖内置 macOS 原生枚举）。
+   */
+  listVisibleWindows?: () => CaptureWindowRect[] | Promise<CaptureWindowRect[]>
+  /**
    * 可选：获取宿主主窗口（提供后支持「截图时隐藏主窗口」并实时无闪烁重抓底图）。
    */
   getMainWindow?: () => import('electron').BrowserWindow | null
+  /**
+   * 可选：自定义隐藏主窗口策略（例如 macOS 使用 setOpacity(0) + setIgnoreMouseEvents(true) 避免从窗口列表消失，
+   * 或 Windows 使用 minimize()）。返回 false 表示未隐藏（如主窗本来就不可见）。
+   */
+  hideMainWindow?: (
+    win: import('electron').BrowserWindow,
+  ) => boolean | void | Promise<boolean | void>
+  /**
+   * 可选：自定义恢复主窗口策略，与 hideMainWindow 配对使用。
+   */
+  restoreMainWindow?: (win: import('electron').BrowserWindow) => void | Promise<void>
   /**
    * 可选：读取/保存「截图时隐藏主窗口」偏好；不传则使用内置内存状态。
    */
