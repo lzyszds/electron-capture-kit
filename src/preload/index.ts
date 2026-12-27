@@ -5,6 +5,7 @@ import type {
   CaptureRect,
   CaptureStyleSettings,
   ElectronCaptureBridge,
+  InlineTranslateTarget,
   OcrChunkPayload,
   OpenRecordingPreviewGifJobPayload,
   OpenRecordingPreviewPayload,
@@ -62,6 +63,7 @@ const bridge: ElectronCaptureBridge = {
   sendScrollWheel: (payload: { x: number; y: number; deltaY: number }) =>
     ipcRenderer.invoke('eck:scroll-wheel', payload),
   cancelSession: (sessionId: string) => ipcRenderer.send('eck:cancel', sessionId),
+  setHideMainWindow: (enabled: boolean) => ipcRenderer.invoke('eck:set-hide-main-window', enabled),
   recognizeOcr: (dataUrl: string, requestId: number) =>
     ipcRenderer.invoke('eck:ocr-recognize', { dataUrl, requestId }),
   onOcrChunk: (callback: (chunk: OcrChunkPayload) => void) => {
@@ -69,6 +71,8 @@ const bridge: ElectronCaptureBridge = {
     ipcRenderer.on('eck:ocr-chunk', listener)
     return () => ipcRenderer.removeListener('eck:ocr-chunk', listener)
   },
+  translateOcrLines: (lines: string[], targetLang: InlineTranslateTarget) =>
+    ipcRenderer.invoke('eck:ocr-translate', { lines, targetLang }),
 }
 
 contextBridge.exposeInMainWorld('__ELECTRON_CAPTURE_API__', bridge)

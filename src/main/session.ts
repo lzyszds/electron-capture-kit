@@ -10,7 +10,7 @@ import {
   systemPreferences,
   type WebContents,
 } from 'electron'
-import { grabDisplayAtCursor } from './grab'
+import { grabDisplayAtCursor, grabDisplayById } from './grab'
 import {
   clearCaptureProtocolSession,
   getCaptureProtocolScheme,
@@ -31,7 +31,11 @@ export interface CaptureSessionDeps {
   overlayHtmlPath: string
   appName?: string
   ocrEnabled?: boolean
+  inlineTranslateEnabled?: boolean
   translateEnabled?: boolean
+  getMainWindow?: () => BrowserWindow | null
+  getHideMainWindow?: () => boolean
+  setHideMainWindow?: (enabled: boolean) => void
   applyNonActivating?: (handle: Buffer) => void
   disableWindowAnimation?: (handle: Buffer) => void
   prepareNonActivatingPanel?: (handle: Buffer) => void
@@ -48,18 +52,26 @@ interface ActiveSession {
   destination: CaptureDestination
   phase: CapturePhase
   shot: DisplayShot
+  shotRev: number
   windows: CaptureWindowRect[]
   window: BrowserWindow
   loadTimer: ReturnType<typeof setTimeout>
+  mainWindowHiddenByCapture: boolean
 }
 
 const OVERLAY_LOAD_TIMEOUT_MS = 10_000
+const HIDE_MAIN_SETTLE_MS = 90
+
+function waitMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
 
 export class CaptureSessionController {
   private active: ActiveSession | null = null
   private overlayWindow: BrowserWindow | null = null
   private overlayLoaded = false
   private opening = false
+  private togglingHideMain = false
   private quitting = false
 
   constructor(private readonly deps: CaptureSessionDeps) {}
@@ -93,11 +105,21 @@ export class CaptureSessionController {
         throw new Error('截图仅支持 macOS 和 Windows')
       }
       if (!(await this.ensureScreenPermission())) return
+      let mainWindowHiddenByCapture = false
+      if (this.deps.getHideMainWindow?.()) {
+        const mainWin = this.deps.getMainWindow?.()
+        if (mainWin && !mainWin.isDestroyed() && mainWin.isVisible()) {
+          mainWin.hide()
+          mainWindowHiddenByCapture = true
+          // 给 WindowServer / DWM 一帧时间将主窗口从合成帧移除，避免截进底图
+          await waitMs(HIDE_MAIN_SETTLE_MS)
+        }
+      }
       const shot = await grabDisplayAtCursor()
       const windows = this.collectDisplayWindows(shot.bounds)
       const sessionId = randomUUID()
       const window = this.ensureOverlayWindow(shot.bounds)
-      window.setBounds(shot.bounds, false)
+      this.applyOverlayBounds(window, shot.bounds)
       const loadTimer = setTimeout(() => {
         this.fail(new Error('截图界面加载超时，请重试'))
       }, OVERLAY_LOAD_TIMEOUT_MS)
@@ -106,9 +128,11 @@ export class CaptureSessionController {
         destination,
         phase: 'preparing',
         shot,
+        shotRev: 0,
         windows,
         window,
         loadTimer,
+        mainWindowHiddenByCapture,
       }
       setCaptureProtocolSession(sessionId, [shot])
       if (process.platform === 'darwin' && this.deps.prepareNonActivatingPanel) {
@@ -150,6 +174,12 @@ export class CaptureSessionController {
         /* 原生方法不可用时退回 Electron 标准展示路径 */
       }
     }
+    /*
+     * 非 macOS 原生路径（Windows 与 macOS 降级路径）必须在 show 前恢复不透明度：
+     * 否则一旦窗口之前被设为 opacity=0，第二次复用 show() 后窗口仍完全不可见。
+     */
+    active.window.setOpacity(1)
+    active.window.setAlwaysOnTop(true, 'screen-saver', 1)
     active.window.show()
     active.window.focus()
     active.window.moveTop()
@@ -198,6 +228,64 @@ export class CaptureSessionController {
     sender.send('capture:session', this.buildOverlayPayload(active))
   }
 
+  async setHideMainWindow(sender: WebContents, enabled: boolean): Promise<boolean> {
+    const next = Boolean(enabled)
+    this.deps.setHideMainWindow?.(next)
+
+    const active = this.active
+    if (!active || active.window.webContents !== sender || active.window.isDestroyed()) {
+      return next
+    }
+    if (active.phase !== 'selecting' || this.togglingHideMain) {
+      return next
+    }
+
+    this.togglingHideMain = true
+    try {
+      const mainWin = this.deps.getMainWindow?.()
+      let changedVisibility = false
+
+      if (next) {
+        if (mainWin && !mainWin.isDestroyed() && mainWin.isVisible()) {
+          mainWin.hide()
+          active.mainWindowHiddenByCapture = true
+          changedVisibility = true
+        }
+      } else if (active.mainWindowHiddenByCapture) {
+        if (mainWin && !mainWin.isDestroyed()) {
+          mainWin.showInactive()
+          changedVisibility = true
+        }
+        active.mainWindowHiddenByCapture = false
+      }
+
+      if (changedVisibility) {
+        active.window.setContentProtection(true)
+        try {
+          await waitMs(HIDE_MAIN_SETTLE_MS)
+          if (this.active?.id !== active.id || active.window.isDestroyed()) return next
+          const nextShot = await grabDisplayById(active.shot.displayId)
+          if (this.active?.id !== active.id || active.window.isDestroyed()) return next
+          active.shot = nextShot
+          active.shotRev += 1
+          active.windows = this.collectDisplayWindows(nextShot.bounds)
+          setCaptureProtocolSession(active.id, [nextShot])
+        } finally {
+          if (!active.window.isDestroyed()) {
+            active.window.setContentProtection(false)
+          }
+        }
+      }
+
+      if (this.active?.id === active.id && !active.window.isDestroyed()) {
+        active.window.webContents.send('capture:session', this.buildOverlayPayload(active))
+      }
+      return next
+    } finally {
+      this.togglingHideMain = false
+    }
+  }
+
   cancel(reason = '用户取消', sessionId?: string): void {
     const active = this.active
     if (!active || (sessionId && active.id !== sessionId)) return
@@ -240,16 +328,20 @@ export class CaptureSessionController {
 
   private buildOverlayPayload(active: ActiveSession): CaptureOverlaySession {
     const scheme = getCaptureProtocolScheme()
+    const revSuffix = active.shotRev > 0 ? `?r=${active.shotRev}` : ''
     return {
       sessionId: active.id,
       displayId: active.shot.displayId,
       bounds: active.shot.bounds,
       imageWidth: active.shot.imageWidth,
       imageHeight: active.shot.imageHeight,
-      shotUrl: `${scheme}://${active.id}/${active.shot.displayId}.png`,
+      shotUrl: `${scheme}://${active.id}/${active.shot.displayId}.png${revSuffix}`,
       windows: active.windows,
       appTheme: this.deps.getAppTheme?.() ?? 'glass',
+      hideMainWindow: Boolean(this.deps.getHideMainWindow?.()),
+      canHideMainWindow: Boolean(this.deps.getMainWindow),
       ocrEnabled: Boolean(this.deps.ocrEnabled),
+      inlineTranslateEnabled: Boolean(this.deps.inlineTranslateEnabled),
       translateEnabled: Boolean(this.deps.translateEnabled),
     }
   }
@@ -257,17 +349,30 @@ export class CaptureSessionController {
   private teardown(active: ActiveSession, destroy = false): void {
     clearTimeout(active.loadTimer)
     clearCaptureProtocolSession(active.id)
+    const shouldRestoreMain = active.mainWindowHiddenByCapture && !this.quitting
+    active.mainWindowHiddenByCapture = false
     if (this.active?.id === active.id) this.active = null
-    if (active.window.isDestroyed()) return
-    if (destroy || this.quitting) {
-      this.destroyOverlayWindow()
-      return
+    if (!active.window.isDestroyed()) {
+      if (destroy || this.quitting) {
+        this.destroyOverlayWindow()
+      } else {
+        active.window.setIgnoreMouseEvents(false)
+        active.window.setContentProtection(false)
+        // 仅 macOS 在隐藏前先置透明以配合 nonactivatingPanel 避免淡出残影；
+        // Windows 上不改全局 opacity，避免 DWM 分层窗口透明态残留导致二次打开隐身。
+        if (process.platform === 'darwin') {
+          active.window.setOpacity(0)
+        }
+        active.window.hide()
+        active.window.webContents.send('capture:session', null)
+      }
     }
-    active.window.setIgnoreMouseEvents(false)
-    active.window.setContentProtection(false)
-    active.window.setOpacity(0)
-    active.window.hide()
-    active.window.webContents.send('capture:session', null)
+    if (shouldRestoreMain) {
+      const mainWin = this.deps.getMainWindow?.()
+      if (mainWin && !mainWin.isDestroyed() && !mainWin.isVisible()) {
+        mainWin.showInactive()
+      }
+    }
   }
 
   private destroyOverlayWindow(): void {
@@ -293,6 +398,16 @@ export class CaptureSessionController {
         detail: error.message,
       })
     }
+  }
+
+  private applyOverlayBounds(window: BrowserWindow, bounds: Electron.Rectangle): void {
+    if (process.platform === 'win32') {
+      window.setResizable(true)
+      window.setBounds(bounds, false)
+      window.setResizable(false)
+      return
+    }
+    window.setBounds(bounds, false)
   }
 
   private ensureOverlayWindow(bounds: Electron.Rectangle): BrowserWindow {

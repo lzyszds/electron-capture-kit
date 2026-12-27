@@ -77,13 +77,24 @@ export function createScreenCapture(options: CaptureKitOptions = {}): ScreenCapt
   const useNative = options.useNonActivatingPanel !== false
   const addon = useNative ? loadNativeCaptureAddon(options.nativeAddonPath) : null
   const settingsStore = options.settingsStore ?? createMemorySettingsStore()
+  let memoryHideMainWindow = false
+  const getHideMainWindow = options.getHideMainWindow ?? (() => memoryHideMainWindow)
+  const setHideMainWindow =
+    options.setHideMainWindow ??
+    ((enabled: boolean) => {
+      memoryHideMainWindow = Boolean(enabled)
+    })
 
   const session = new CaptureSessionController({
     preloadPath,
     overlayHtmlPath,
     appName: options.appName,
     ocrEnabled: Boolean(options.ocrProvider),
+    inlineTranslateEnabled: Boolean(options.translateProvider),
     translateEnabled: Boolean(options.enableTranslateDestination),
+    getMainWindow: options.getMainWindow,
+    getHideMainWindow,
+    setHideMainWindow,
     applyNonActivating: addon?.makeNonActivating,
     disableWindowAnimation: addon?.disableWindowAnimation,
     prepareNonActivatingPanel: addon?.prepareNonActivatingPanel,
@@ -105,6 +116,7 @@ export function createScreenCapture(options: CaptureKitOptions = {}): ScreenCapt
     settingsStore,
     sendScrollWheel: addon?.sendScrollWheel,
     ocrProvider: options.ocrProvider,
+    translateProvider: options.translateProvider,
   })
 
   let disposed = false

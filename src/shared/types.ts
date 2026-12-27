@@ -1,6 +1,19 @@
 export type CaptureDestination = 'screenshot' | 'translate' | (string & {})
 
-export type CaptureAppTheme = 'glass' | 'macaron' | 'dark'
+export type CaptureAppTheme = 'glass' | 'macaron' | 'tiangong-night' | 'tiangong-jade' | 'dark'
+
+export type InlineTranslateTarget = 'zh' | 'en' | 'ja' | 'ko'
+
+export interface InlineOcrTranslateOutcome {
+  ok: boolean
+  results: string[]
+  error?: string
+}
+
+export type InlineTranslateProvider = (
+  lines: string[],
+  targetLang: InlineTranslateTarget,
+) => Promise<InlineOcrTranslateOutcome>
 
 export type CapturePhase =
   | 'idle'
@@ -50,7 +63,10 @@ export interface CaptureOverlaySession {
   shotUrl: string
   windows?: CaptureWindowRect[]
   appTheme?: CaptureAppTheme
+  hideMainWindow?: boolean
+  canHideMainWindow?: boolean
   ocrEnabled?: boolean
+  inlineTranslateEnabled?: boolean
   translateEnabled?: boolean
 }
 
@@ -176,9 +192,22 @@ export interface CaptureKitOptions {
    */
   onCancel?: (reason: string) => void
   /**
+   * 可选：获取宿主主窗口（提供后支持「截图时隐藏主窗口」并实时无闪烁重抓底图）。
+   */
+  getMainWindow?: () => import('electron').BrowserWindow | null
+  /**
+   * 可选：读取/保存「截图时隐藏主窗口」偏好；不传则使用内置内存状态。
+   */
+  getHideMainWindow?: () => boolean
+  setHideMainWindow?: (enabled: boolean) => void
+  /**
    * 可选：原地 OCR 提供者。传入后遮罩工具栏会显示「识别文字」按钮，否则自动隐藏。
    */
   ocrProvider?: OcrProvider
+  /**
+   * 可选：截图原位翻译提供者。传入后 OCR 识别完成可直接按行原位覆盖译文。
+   */
+  translateProvider?: InlineTranslateProvider
   /**
    * 可选：是否显示「发送到翻译/自定义目的地」快捷按钮（点击会触发 onCapture({ destination: 'translate', png })）。
    * 默认 false。
@@ -237,6 +266,11 @@ export interface ElectronCaptureBridge {
   grabRect: (rect: CaptureRect) => Promise<{ width: number; height: number; dataUrl: string } | null>
   sendScrollWheel: (payload: { x: number; y: number; deltaY: number }) => Promise<boolean>
   cancelSession: (sessionId: string) => void
+  setHideMainWindow: (enabled: boolean) => Promise<boolean>
   recognizeOcr: (dataUrl: string, requestId: number) => Promise<OcrOutcome>
   onOcrChunk: (callback: (chunk: OcrChunkPayload) => void) => () => void
+  translateOcrLines: (
+    lines: string[],
+    targetLang: InlineTranslateTarget,
+  ) => Promise<InlineOcrTranslateOutcome>
 }

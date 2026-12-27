@@ -61,11 +61,14 @@ app.whenReady().then(() => {
 | `appName` | `string` | macOS 权限引导弹窗中显示的应用名称，默认取 `app.getName()` |
 | `useNonActivatingPanel` | `boolean` | macOS 是否启用无感面板原生增强，默认 `true`（如需上架 Mac App Store 请设为 `false`） |
 | `nativeAddonPath` | `string` | 自定义 `nonactivating.node` 路径（如 `electron-builder` 的 `extraResources` 目录） |
-| `getTheme` | `() => 'glass' \| 'macaron' \| 'dark'` | 动态返回当前界面主题 |
+| `getTheme` | `() => 'glass' \| 'macaron' \| 'tiangong-night' \| 'tiangong-jade' \| 'dark'` | 动态返回当前界面主题 |
+| `getMainWindow` | `() => BrowserWindow \| null` | 提供宿主主窗口后，顶部栏自动开启「隐藏主窗」实时切换与无闪烁重抓底图 |
+| `getHideMainWindow` / `setHideMainWindow` | `() => boolean` / `(v: boolean) => void` | 持久化「截图时隐藏主窗口」偏好 |
 | `settingsStore` | `{ get, set }` | 持久化圆角与阴影样式配置；不传时使用内存状态 |
 | `onCapture` | `(result) => boolean \| void` | 截图确认回调；返回 `true` 接管交付，否则默认写入系统剪贴板 |
 | `onCancel` | `(reason) => void` | 截图取消回调 |
 | `ocrProvider` | `OcrProvider` | 可选原地 OCR 识别插件（支持流式分块 `emitChunk`） |
+| `translateProvider` | `InlineTranslateProvider` | 可选截图原位翻译插件（按 OCR 行原地覆盖实色译文块，支持中/英/日/韩切换） |
 
 ## 平台能力说明
 

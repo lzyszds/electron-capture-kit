@@ -22,8 +22,8 @@ export function applyCaptureTheme(theme?: CaptureAppTheme): void {
     root.setAttribute('data-app-theme', 'glass')
     return
   }
-  if (theme === 'macaron') {
-    root.setAttribute('data-app-theme', 'macaron')
+  if (theme === 'macaron' || theme === 'tiangong-night' || theme === 'tiangong-jade') {
+    root.setAttribute('data-app-theme', theme)
     return
   }
   root.setAttribute('data-app-theme', 'glass')

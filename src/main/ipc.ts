@@ -22,6 +22,8 @@ import type {
   CaptureRect,
   CaptureSettingsStore,
   CaptureStyleSettings,
+  InlineTranslateProvider,
+  InlineTranslateTarget,
   OcrProvider,
   OpenRecordingPreviewGifJobPayload,
   OpenRecordingPreviewPayload,
@@ -34,11 +36,13 @@ export interface CaptureIpcDeps {
   settingsStore: CaptureSettingsStore
   sendScrollWheel?: (x: number, y: number, deltaY: number) => void
   ocrProvider?: OcrProvider
+  translateProvider?: InlineTranslateProvider
 }
 
 const HANDLED_CHANNELS = [
   'eck:settings-get',
   'eck:settings-set',
+  'eck:set-hide-main-window',
   'eck:commit',
   'eck:save-png',
   'eck:get-desktop-source',
@@ -55,10 +59,11 @@ const HANDLED_CHANNELS = [
   'eck:grab-rect',
   'eck:scroll-wheel',
   'eck:ocr-recognize',
+  'eck:ocr-translate',
 ] as const
 
 export function registerCaptureIpc(deps: CaptureIpcDeps): () => void {
-  const { session, previewDeps, settingsStore, sendScrollWheel, ocrProvider } = deps
+  const { session, previewDeps, settingsStore, sendScrollWheel, ocrProvider, translateProvider } = deps
 
   const isOverlaySender = (sender: Electron.WebContents): boolean =>
     Boolean(session.getWindow() && sender === session.getWindow()?.webContents)
@@ -72,6 +77,10 @@ export function registerCaptureIpc(deps: CaptureIpcDeps): () => void {
     if (!isOverlaySender(event.sender)) return { cornerRadius: 0, shadow: false, shadowSize: 28 }
     return settingsStore.set(patch)
   })
+
+  ipcMain.handle('eck:set-hide-main-window', (event, enabled: boolean) =>
+    session.setHideMainWindow(event.sender, enabled),
+  )
 
   const onSessionRequest = (event: Electron.IpcMainEvent) => {
     session.sendSession(event.sender)
@@ -258,6 +267,27 @@ export function registerCaptureIpc(deps: CaptureIpcDeps): () => void {
         return {
           status: 'failed',
           reason: error instanceof Error ? error.message : String(error),
+        }
+      }
+    },
+  )
+
+  ipcMain.handle(
+    'eck:ocr-translate',
+    async (event, payload: { lines: string[]; targetLang: InlineTranslateTarget }) => {
+      if (!isOverlaySender(event.sender)) {
+        return { ok: false, results: payload.lines, error: 'unauthorized' }
+      }
+      if (!translateProvider) {
+        return { ok: false, results: payload.lines, error: '原位翻译未配置' }
+      }
+      try {
+        return await translateProvider(payload.lines, payload.targetLang)
+      } catch (error) {
+        return {
+          ok: false,
+          results: payload.lines,
+          error: error instanceof Error ? error.message : String(error),
         }
       }
     },

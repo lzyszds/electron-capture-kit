@@ -101,6 +101,11 @@ export async function grabPrimaryDisplay(): Promise<DisplayShot> {
   return grabDisplay(screen.getPrimaryDisplay())
 }
 
+export async function grabDisplayById(displayId: string): Promise<DisplayShot> {
+  const matched = screen.getAllDisplays().find((item) => String(item.id) === String(displayId))
+  return grabDisplay(matched ?? screen.getPrimaryDisplay())
+}
+
 export async function getDesktopSourceIdForDisplay(displayId: string): Promise<string | null> {
   const sources = await desktopCapturer.getSources({
     types: ['screen'],
