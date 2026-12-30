@@ -1,6 +1,6 @@
 {
   "name": "electron-capture-kit",
-  "version": "0.3.0",
+  "version": "0.3.2",
   "description": "Production-grade Electron screen capture, annotation, pin-to-screen, scrolling screenshot, and region video/GIF recording toolkit.",
   "main": "dist/main/index.js",
   "types": "dist/main/index.d.ts",

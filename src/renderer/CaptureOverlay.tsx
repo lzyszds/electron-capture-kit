@@ -105,6 +105,27 @@ interface TextEditor {
   editingId?: number
 }
 
+interface SourcePixels {
+  width: number
+  height: number
+  data: Uint8ClampedArray
+}
+
+/* 复用微小离屏画布执行像素打码下采样/上采样，避免每帧新建画布与数千次 fillRect */
+let mosaicScratchCanvas: HTMLCanvasElement | null = null
+
+function buildDimMaskPath(vw: number, vh: number, rect: Selection, radius: number): string {
+  const x = rect.x
+  const y = rect.y
+  const w = Math.max(0, rect.w)
+  const h = Math.max(0, rect.h)
+  const r = Math.max(0, Math.min(radius, w / 2, h / 2))
+  if (r <= 0.5) {
+    return `M0 0H${vw}V${vh}H0ZM${x} ${y}h${w}v${h}h${-w}Z`
+  }
+  return `M0 0H${vw}V${vh}H0ZM${x + r} ${y}H${x + w - r}A${r} ${r} 0 0 1 ${x + w} ${y + r}V${y + h - r}A${r} ${r} 0 0 1 ${x + w - r} ${y + h}H${x + r}A${r} ${r} 0 0 1 ${x} ${y + h - r}V${y + r}A${r} ${r} 0 0 1 ${x + r} ${y}Z`
+}
+
 const MIN_SELECTION_SIZE = 12
 
 const SWATCH_COLORS = [
@@ -517,47 +538,62 @@ function drawSingleAnnotation(
     const rw = Math.min(ctx.canvas.width - rx, Math.ceil(Math.abs(ann.x2 - ann.x1) * scaleX))
     const rh = Math.min(ctx.canvas.height - ry, Math.ceil(Math.abs(ann.y2 - ann.y1) * scaleY))
     if (rw > 2 && rh > 2) {
+      const vw = Math.max(1, window.innerWidth)
+      const vh = Math.max(1, window.innerHeight)
+      const sxRatio = sourceCanvas.width / vw
+      const syRatio = sourceCanvas.height / vh
       if (ann.mosaicMode === 'blur') {
-        ctx.save()
-        traceRoundedRect(ctx, rx, ry, rw, rh, 6 * scale)
-        ctx.clip()
-        ctx.filter = `blur(${Math.max(4, Math.round((ann.mosaicSize ?? 11) * 0.75 * scale))}px)`
-        ctx.drawImage(
-          sourceCanvas,
-          originX * (sourceCanvas.width / window.innerWidth),
-          originY * (sourceCanvas.height / window.innerHeight),
-          ctx.canvas.width * (sourceCanvas.width / (window.innerWidth * scaleX)),
-          ctx.canvas.height * (sourceCanvas.height / (window.innerHeight * scaleY)),
-          0,
-          0,
-          ctx.canvas.width,
-          ctx.canvas.height,
-        )
-        ctx.restore()
+        // 仅对目标区域加 2 倍模糊半径的局部子图做高斯模糊，避免对整张 5K 全屏画布跑模糊滤镜
+        const blurPx = Math.max(4, Math.round((ann.mosaicSize ?? 11) * 0.75 * scale))
+        const padLogicalX = (blurPx * 2) / Math.max(0.001, scaleX)
+        const padLogicalY = (blurPx * 2) / Math.max(0.001, scaleY)
+        const lx1 = clamp(Math.min(ann.x1, ann.x2) - padLogicalX, 0, vw)
+        const ly1 = clamp(Math.min(ann.y1, ann.y2) - padLogicalY, 0, vh)
+        const lx2 = clamp(Math.max(ann.x1, ann.x2) + padLogicalX, 0, vw)
+        const ly2 = clamp(Math.max(ann.y1, ann.y2) + padLogicalY, 0, vh)
+        const lw = lx2 - lx1
+        const lh = ly2 - ly1
+        if (lw > 0 && lh > 0) {
+          ctx.save()
+          traceRoundedRect(ctx, rx, ry, rw, rh, 6 * scale)
+          ctx.clip()
+          ctx.filter = `blur(${blurPx}px)`
+          ctx.drawImage(
+            sourceCanvas,
+            lx1 * sxRatio,
+            ly1 * syRatio,
+            lw * sxRatio,
+            lh * syRatio,
+            tx(lx1),
+            ty(ly1),
+            lw * scaleX,
+            lh * scaleY,
+          )
+          ctx.restore()
+        }
       } else {
-        const srcCtx = sourceCanvas.getContext('2d', { willReadFrequently: true })
-        if (srcCtx) {
-          try {
-            const sxRatio = sourceCanvas.width / Math.max(1, window.innerWidth)
-            const syRatio = sourceCanvas.height / Math.max(1, window.innerHeight)
-            const srcX = clamp(Math.floor(Math.min(ann.x1, ann.x2) * sxRatio), 0, sourceCanvas.width - 1)
-            const srcY = clamp(Math.floor(Math.min(ann.y1, ann.y2) * syRatio), 0, sourceCanvas.height - 1)
-            const srcW = clamp(Math.ceil(Math.abs(ann.x2 - ann.x1) * sxRatio), 1, sourceCanvas.width - srcX)
-            const srcH = clamp(Math.ceil(Math.abs(ann.y2 - ann.y1) * syRatio), 1, sourceCanvas.height - srcY)
-            const data = srcCtx.getImageData(srcX, srcY, srcW, srcH).data
-            const blk = Math.max(6, Math.round((ann.mosaicSize ?? 11) * scale))
-            for (let y = 0; y < rh; y += blk) {
-              for (let x = 0; x < rw; x += blk) {
-                const sampleX = clamp(Math.floor(((x + blk * 0.5) / rw) * srcW), 0, srcW - 1)
-                const sampleY = clamp(Math.floor(((y + blk * 0.5) / rh) * srcH), 0, srcH - 1)
-                const idx = (sampleY * srcW + sampleX) * 4
-                ctx.fillStyle = `rgb(${data[idx]}, ${data[idx + 1]}, ${data[idx + 2]})`
-                ctx.fillRect(rx + x, ry + y, Math.min(blk, rw - x), Math.min(blk, rh - y))
-              }
-            }
-          } catch {
-            /* 极端情况下画布受限时静默跳过，避免中断叠加层绘制 */
-          }
+        // GPU 硬件加速像素打码：先下采样到网格像素尺寸，再关闭插值放大回目标矩形，零 getImageData / fillRect 循环
+        const blk = Math.max(6, Math.round((ann.mosaicSize ?? 11) * scale))
+        const cols = Math.max(1, Math.round(rw / blk))
+        const rows = Math.max(1, Math.round(rh / blk))
+        const srcX = clamp(Math.min(ann.x1, ann.x2) * sxRatio, 0, sourceCanvas.width - 1)
+        const srcY = clamp(Math.min(ann.y1, ann.y2) * syRatio, 0, sourceCanvas.height - 1)
+        const srcW = clamp(Math.abs(ann.x2 - ann.x1) * sxRatio, 1, sourceCanvas.width - srcX)
+        const srcH = clamp(Math.abs(ann.y2 - ann.y1) * syRatio, 1, sourceCanvas.height - srcY)
+        if (!mosaicScratchCanvas) mosaicScratchCanvas = document.createElement('canvas')
+        if (mosaicScratchCanvas.width !== cols || mosaicScratchCanvas.height !== rows) {
+          mosaicScratchCanvas.width = cols
+          mosaicScratchCanvas.height = rows
+        }
+        const mCtx = mosaicScratchCanvas.getContext('2d')
+        if (mCtx) {
+          mCtx.imageSmoothingEnabled = true
+          mCtx.clearRect(0, 0, cols, rows)
+          mCtx.drawImage(sourceCanvas, srcX, srcY, srcW, srcH, 0, 0, cols, rows)
+          ctx.save()
+          ctx.imageSmoothingEnabled = false
+          ctx.drawImage(mosaicScratchCanvas, 0, 0, cols, rows, rx, ry, rw, rh)
+          ctx.restore()
         }
       }
     }
@@ -588,7 +624,6 @@ export default function CaptureOverlay() {
   const tRef = useRef(t)
   tRef.current = t
   const [selection, setSelection] = useState<Selection | null>(null)
-  const [hoverWindow, setHoverWindow] = useState<CaptureWindowRect | null>(null)
   const [dragging, setDragging] = useState(false)
   /* 仅在移动/缩放选区框时为 true，用来暂时隐藏工具栏；画笔等标注拖拽时为 false，工具栏不闪 */
   const [adjustingSelection, setAdjustingSelection] = useState(false)
@@ -640,10 +675,8 @@ export default function CaptureOverlay() {
 
   const [annotations, setAnnotations] = useState<Annotation[]>([])
   const [selectedAnnotationId, setSelectedAnnotationId] = useState<number | null>(null)
-  const [hoveredAnnotationId, setHoveredAnnotationId] = useState<number | null>(null)
   const [undoStack, setUndoStack] = useState<Annotation[][]>([])
   const [redoStack, setRedoStack] = useState<Annotation[][]>([])
-  const [draft, setDraft] = useState<Annotation | null>(null)
   const [textEditor, setTextEditor] = useState<TextEditor | null>(null)
   const [textDraft, setTextDraft] = useState('')
   const [saving, setSaving] = useState(false)
@@ -654,22 +687,70 @@ export default function CaptureOverlay() {
   const [dockDragging, setDockDragging] = useState(false)
 
   const dragModeRef = useRef<DragMode | null>(null)
-  const dragRafRef = useRef<number | null>(null)
-  const dockDragRef = useRef<{ offsetX: number; offsetBottom: number } | null>(null)
+  const draggingRef = useRef<boolean>(false)
+  const hoverWindowRef = useRef<CaptureWindowRect | null>(null)
+  const hoveredAnnotationIdRef = useRef<number | null>(null)
+  const draftRef = useRef<Annotation | null>(null)
+  const movingAnnotationRef = useRef<Annotation | null>(null)
+  const pointerRafRef = useRef<number | null>(null)
+  const pendingPointerRef = useRef<{ x: number; y: number; shiftKey: boolean } | null>(null)
+  const dockDragRef = useRef<{
+    startX: number
+    startY: number
+    startLeft: number
+    startBottom: number
+    dockW: number
+    dockH: number
+  } | null>(null)
+  const dockDragRafRef = useRef<number | null>(null)
+  const dockDragPendingRef = useRef<{ left: number; bottom: number; dx: number; dy: number } | null>(null)
   const dockCustomPosRef = useRef(false)
   const selectionRef = useRef<Selection | null>(null)
+  const dimMaskPathRef = useRef<SVGPathElement | null>(null)
   const selectionFrameRef = useRef<HTMLDivElement | null>(null)
   const sizeBadgeRef = useRef<HTMLDivElement | null>(null)
   const sizeBadgeDimRef = useRef<HTMLSpanElement | null>(null)
+  const sizeBadgeTitleRef = useRef<HTMLSpanElement | null>(null)
+  const lastSizeBadgeDimRef = useRef<string>('')
+  const lastSizeBadgeTitleRef = useRef<string>('')
   const magnifierWrapRef = useRef<HTMLDivElement | null>(null)
   const magPosTextRef = useRef<HTMLSpanElement | null>(null)
   const magHexTextRef = useRef<HTMLSpanElement | null>(null)
   const magSwatchDotRef = useRef<HTMLSpanElement | null>(null)
   const lastMagHexRef = useRef<string>('#3B6CF5')
+  const lastMagPosRef = useRef<string>('')
+  const lastMagVisibleRef = useRef<boolean>(false)
   const imageRef = useRef<HTMLImageElement | null>(null)
   const sourceCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  const sourcePixelsRef = useRef<SourcePixels | null>(null)
   const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  const overlayCtxRef = useRef<CanvasRenderingContext2D | null>(null)
+  const overlayHasContentRef = useRef<boolean>(false)
+  const committedCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  const committedDirtyRef = useRef<boolean>(true)
+  const committedExcludeIdRef = useRef<number | null>(null)
   const magCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  const magCtxRef = useRef<CanvasRenderingContext2D | null>(null)
+
+  /* 热路径读取最新状态用的镜像 ref，避免 rAF 回调闭包过期或频繁重建 */
+  const sessionRef = useRef<CaptureSession | null>(session)
+  sessionRef.current = session
+  const confirmedRef = useRef<boolean>(confirmed)
+  confirmedRef.current = confirmed
+  const activeToolRef = useRef<Tool>(activeTool)
+  activeToolRef.current = activeTool
+  const annotationsRef = useRef<Annotation[]>(annotations)
+  annotationsRef.current = annotations
+  const selectedAnnotationIdRef = useRef<number | null>(selectedAnnotationId)
+  selectedAnnotationIdRef.current = selectedAnnotationId
+  const cornerRadiusRef = useRef<number>(cornerRadius)
+  cornerRadiusRef.current = cornerRadius
+  const captureModeRef = useRef<CaptureMode>(captureMode)
+  captureModeRef.current = captureMode
+  const scrollPhaseRef = useRef<ScrollPhase>(scrollPhase)
+  scrollPhaseRef.current = scrollPhase
+  const videoPhaseRef = useRef<VideoPhase>(videoPhase)
+  videoPhaseRef.current = videoPhase
   const dockWrapRef = useRef<HTMLDivElement | null>(null)
   const toolTrackRef = useRef<HTMLDivElement | null>(null)
   const toolPillRef = useRef<HTMLDivElement | null>(null)
@@ -763,10 +844,21 @@ export default function CaptureOverlay() {
     clearOcrRevealTimers()
     setSession(null)
     setSelection(null)
-    setHoverWindow(null)
+    hoverWindowRef.current = null
+    hoveredAnnotationIdRef.current = null
+    draftRef.current = null
+    movingAnnotationRef.current = null
+    draggingRef.current = false
     selectionRef.current = null
     dragModeRef.current = null
     sourceCanvasRef.current = null
+    sourcePixelsRef.current = null
+    committedCanvasRef.current = null
+    committedDirtyRef.current = true
+    committedExcludeIdRef.current = null
+    overlayHasContentRef.current = false
+    overlayCtxRef.current = null
+    magCtxRef.current = null
     scrollCanvasRef.current = null
     scrollPrevFrameRef.current = null
     scrollLastCanvasRef.current = null
@@ -798,25 +890,36 @@ export default function CaptureOverlay() {
     setRecordElapsedMs(0)
     setAnnotations([])
     setSelectedAnnotationId(null)
-    setHoveredAnnotationId(null)
     setUndoStack([])
     setRedoStack([])
-    setDraft(null)
     setTextEditor(null)
     setTextDraft('')
     setStepCounter(1)
     setSaving(false)
-    if (dragRafRef.current !== null) {
-      cancelAnimationFrame(dragRafRef.current)
-      dragRafRef.current = null
+    if (pointerRafRef.current !== null) {
+      cancelAnimationFrame(pointerRafRef.current)
+      pointerRafRef.current = null
     }
+    pendingPointerRef.current = null
+    if (dockDragRafRef.current !== null) {
+      cancelAnimationFrame(dockDragRafRef.current)
+      dockDragRafRef.current = null
+    }
+    dockDragPendingRef.current = null
     if (magnifierWrapRef.current) magnifierWrapRef.current.style.display = 'none'
+    lastMagVisibleRef.current = false
+    lastMagPosRef.current = ''
+    lastSizeBadgeDimRef.current = ''
+    lastSizeBadgeTitleRef.current = ''
+    if (dimMaskPathRef.current) dimMaskPathRef.current.setAttribute('d', '')
+    if (selectionFrameRef.current) selectionFrameRef.current.style.display = 'none'
+    if (sizeBadgeRef.current) sizeBadgeRef.current.style.display = 'none'
     setToast('')
     setDockDragging(false)
     dockDragRef.current = null
     dockCustomPosRef.current = false
     readyNotifiedRef.current = null
-  }, [])
+  }, [clearOcrRevealTimers, stopScrollEngine, stopVideoEngine])
 
   const close = useCallback(() => {
     stopScrollEngine()
@@ -893,15 +996,34 @@ export default function CaptureOverlay() {
     const needNotifyReady = readyNotifiedRef.current !== sessionId
     const prepareSourceAndNotify = () => {
       if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
-        // 缓存一份视口尺寸的采样画布，供放大镜取色与马赛克实时读取像素，避免重复缩放整张 5K 图
-        const canvas = document.createElement('canvas')
-        canvas.width = window.innerWidth
-        canvas.height = window.innerHeight
-        const ctx = canvas.getContext('2d', { willReadFrequently: true })
-        if (ctx) {
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
-          sourceCanvasRef.current = canvas
+        const vw = Math.max(1, window.innerWidth)
+        const vh = Math.max(1, window.innerHeight)
+        // 1) GPU 离屏底图：供放大镜与模糊/像素马赛克做纯 GPU-to-GPU 拷贝，杜绝跨 CPU/GPU 表面同步卡顿
+        const gpuCanvas = document.createElement('canvas')
+        gpuCanvas.width = vw
+        gpuCanvas.height = vh
+        const gpuCtx = gpuCanvas.getContext('2d')
+        if (gpuCtx) {
+          gpuCtx.drawImage(img, 0, 0, vw, vh)
+          sourceCanvasRef.current = gpuCanvas
         }
+        // 2) 一次性提取静态 RGBA 像素数组：鼠标滑过取色变为 O(1) 内存读取，零 getImageData 调用
+        const readCanvas = document.createElement('canvas')
+        readCanvas.width = vw
+        readCanvas.height = vh
+        const readCtx = readCanvas.getContext('2d', { willReadFrequently: true })
+        if (readCtx) {
+          try {
+            readCtx.drawImage(img, 0, 0, vw, vh)
+            const imgData = readCtx.getImageData(0, 0, vw, vh)
+            sourcePixelsRef.current = { width: vw, height: vh, data: imgData.data }
+          } catch {
+            sourcePixelsRef.current = null
+          }
+        }
+        committedDirtyRef.current = true
+        syncSelectionOverlayDom()
+        paintAnnotationCanvas()
       }
       if (needNotifyReady) notifyReadyWhenPainted(sessionId)
     }
@@ -917,9 +1039,14 @@ export default function CaptureOverlay() {
     if (session) notifyReadyWhenPainted(session.sessionId)
   }
 
-  /* 像素放大镜实时采样（全命令式更新 DOM + Canvas，鼠标移动时不触发 React 重渲染） */
+  /* 像素放大镜实时采样（全命令式更新 + rAF 合帧 + O(1) 内存取色 + GPU-to-GPU 拷贝） */
   const hideMagnifier = useCallback(() => {
-    if (magnifierWrapRef.current) magnifierWrapRef.current.style.display = 'none'
+    if (lastMagVisibleRef.current && magnifierWrapRef.current) {
+      magnifierWrapRef.current.style.display = 'none'
+      lastMagVisibleRef.current = false
+    } else if (magnifierWrapRef.current) {
+      magnifierWrapRef.current.style.display = 'none'
+    }
   }, [])
 
   const updateMagnifierAt = useCallback((clientX: number, clientY: number) => {
@@ -930,158 +1057,335 @@ export default function CaptureOverlay() {
     const vh = window.innerHeight
     const px = clamp(Math.floor(clientX), 0, src.width - 1)
     const py = clamp(Math.floor(clientY), 0, src.height - 1)
-    const ctx = src.getContext('2d', { willReadFrequently: true })
-    if (!ctx) return
 
     let hex = lastMagHexRef.current
-    try {
-      const pixel = ctx.getImageData(px, py, 1, 1).data
-      hex = `#${[pixel[0], pixel[1], pixel[2]].map((v) => v.toString(16).padStart(2, '0')).join('').toUpperCase()}`
-      lastMagHexRef.current = hex
-    } catch {
-      /* 即使底图跨域导致无法读像素，也不允许抛错打断框选事件流 */
+    const pixels = sourcePixelsRef.current
+    if (pixels && px < pixels.width && py < pixels.height) {
+      const idx = (py * pixels.width + px) * 4
+      const r = pixels.data[idx]
+      const g = pixels.data[idx + 1]
+      const b = pixels.data[idx + 2]
+      hex = `#${((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1).toUpperCase()}`
     }
 
     const left = clientX + 18 + 152 > vw ? clientX - 164 : clientX + 18
     const top = clientY + 18 + 132 > vh ? clientY - 138 : clientY + 18
-    wrap.style.display = 'block'
+    if (!lastMagVisibleRef.current) {
+      wrap.style.display = 'block'
+      lastMagVisibleRef.current = true
+    }
     wrap.style.transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`
-    if (magPosTextRef.current) magPosTextRef.current.textContent = `X:${px} Y:${py}`
-    if (magHexTextRef.current) magHexTextRef.current.textContent = hex
-    if (magSwatchDotRef.current) magSwatchDotRef.current.style.background = hex
 
-    const magCanvas = magCanvasRef.current
-    if (magCanvas) {
-      const mCtx = magCanvas.getContext('2d')
-      if (mCtx) {
-        mCtx.imageSmoothingEnabled = false
-        mCtx.clearRect(0, 0, 146, 86)
-        mCtx.drawImage(src, px - 12, py - 7, 24, 14, 0, 0, 146, 86)
+    const posText = `X:${px} Y:${py}`
+    if (posText !== lastMagPosRef.current) {
+      lastMagPosRef.current = posText
+      if (magPosTextRef.current) magPosTextRef.current.textContent = posText
+    }
+    if (hex !== lastMagHexRef.current) {
+      lastMagHexRef.current = hex
+      if (magHexTextRef.current) magHexTextRef.current.textContent = hex
+      if (magSwatchDotRef.current) magSwatchDotRef.current.style.background = hex
+    }
+
+    let mCtx = magCtxRef.current
+    if (!mCtx && magCanvasRef.current) {
+      mCtx = magCanvasRef.current.getContext('2d', { alpha: false })
+      magCtxRef.current = mCtx
+    }
+    if (mCtx) {
+      mCtx.imageSmoothingEnabled = false
+      if (px < 12 || py < 7 || px + 12 > src.width || py + 7 > src.height) {
+        mCtx.fillStyle = '#141518'
+        mCtx.fillRect(0, 0, 146, 86)
+      }
+      mCtx.drawImage(src, px - 12, py - 7, 24, 14, 0, 0, 146, 86)
+    }
+  }, [])
+
+  /*
+   * 命令式同步外围暗化 SVG 遮罩、选区高亮框与尺寸角标：
+   * 暗化遮罩与 5K 标注画布解耦，悬停吸附窗口、拖拽/缩放选区均走矢量 SVG + DOM transform，
+   * 零 React 重渲染、零全屏 Retina Canvas 像素重绘。
+   */
+  const syncSelectionOverlayDom = useCallback(() => {
+    const currentSession = sessionRef.current
+    const dimPath = dimMaskPathRef.current
+    const frameEl = selectionFrameRef.current
+    const badgeEl = sizeBadgeRef.current
+    if (!currentSession) {
+      if (dimPath) dimPath.setAttribute('d', '')
+      if (frameEl) frameEl.style.display = 'none'
+      if (badgeEl) badgeEl.style.display = 'none'
+      return
+    }
+
+    const vw = window.innerWidth
+    const vh = window.innerHeight
+    const sel = selectionRef.current
+    const isConfirmed = confirmedRef.current
+    const isDragging = draggingRef.current
+    const hasArea = Boolean(sel && (sel.w > 2 || sel.h > 2))
+    const hover = !isConfirmed && (!isDragging || !hasArea) ? hoverWindowRef.current : null
+    const rect: Selection | null = hasArea && sel
+      ? sel
+      : hover
+        ? { x: hover.x, y: hover.y, w: hover.width, h: hover.height }
+        : null
+
+    const mode = captureModeRef.current
+    const sPhase = scrollPhaseRef.current
+    const vPhase = videoPhaseRef.current
+    const isScrollCap = mode === 'scroll' && sPhase === 'capturing'
+    const isVidLive = mode === 'video' && (vPhase === 'countdown' || vPhase === 'recording' || vPhase === 'paused')
+    const isLivePass = isScrollCap || isVidLive
+    const isBusy = (mode === 'scroll' && sPhase !== 'ready') || (mode === 'video' && vPhase !== 'ready')
+    const radius = hasArea ? cornerRadiusRef.current : 10
+
+    if (dimPath) {
+      if (!rect || isLivePass) {
+        dimPath.setAttribute('d', '')
+      } else {
+        dimPath.setAttribute('d', buildDimMaskPath(vw, vh, rect, radius))
+      }
+    }
+
+    if (frameEl) {
+      if (!rect || (mode === 'scroll' && sPhase === 'preview')) {
+        frameEl.style.display = 'none'
+      } else {
+        frameEl.style.display = ''
+        const fx = isLivePass ? rect.x - 2 : rect.x
+        const fy = isLivePass ? rect.y - 2 : rect.y
+        const fw = isLivePass ? rect.w + 4 : rect.w
+        const fh = isLivePass ? rect.h + 4 : rect.h
+        frameEl.style.transform = `translate3d(${fx}px, ${fy}px, 0)`
+        frameEl.style.width = `${fw}px`
+        frameEl.style.height = `${fh}px`
+        frameEl.style.borderRadius = `${isLivePass ? 4 : radius}px`
+        const isSnap = !hasArea && Boolean(hover)
+        frameEl.style.borderWidth = isVidLive || isScrollCap || isSnap ? '2px' : '1.5px'
+        if (isConfirmed && !isLivePass) {
+          const tool = activeToolRef.current
+          frameEl.style.cursor = hoveredAnnotationIdRef.current !== null
+            ? 'move'
+            : tool === 'select'
+              ? 'move'
+              : tool === 'text'
+                ? 'text'
+                : 'crosshair'
+        } else {
+          frameEl.style.cursor = ''
+        }
+      }
+    }
+
+    if (badgeEl) {
+      if (!rect || isBusy) {
+        badgeEl.style.display = 'none'
+      } else {
+        badgeEl.style.display = 'flex'
+        const top = rect.y >= 34 ? rect.y - 30 : rect.y + 8
+        const left = clamp(rect.x, 8, Math.max(8, vw - 260))
+        badgeEl.style.transform = `translate3d(${left}px, ${top}px, 0)`
+        const img = imageRef.current
+        const scaleX = img && img.naturalWidth > 0 && vw > 0 ? img.naturalWidth / vw : 1
+        const scaleY = img && img.naturalHeight > 0 && vh > 0 ? img.naturalHeight / vh : 1
+        const pixelW = Math.max(1, Math.round(rect.w * scaleX))
+        const pixelH = Math.max(1, Math.round(rect.h * scaleY))
+        const dimText = `${pixelW} × ${pixelH}`
+        if (dimText !== lastSizeBadgeDimRef.current) {
+          lastSizeBadgeDimRef.current = dimText
+          if (sizeBadgeDimRef.current) sizeBadgeDimRef.current.textContent = dimText
+        }
+        const titleText = !hasArea && hover?.title
+          ? tRef.current('selection.windowClickHint', { title: hover.title })
+          : ''
+        if (titleText !== lastSizeBadgeTitleRef.current) {
+          lastSizeBadgeTitleRef.current = titleText
+          if (sizeBadgeTitleRef.current) {
+            sizeBadgeTitleRef.current.textContent = titleText
+            sizeBadgeTitleRef.current.style.display = titleText ? '' : 'none'
+          }
+        }
       }
     }
   }, [])
 
   /*
-   * 纯命令式叠加层重绘：同时供 React useEffect 与拖拽期间的 rAF 快路径调用。
-   * 拖拽选区时绕过 React 状态同步，直接更新选区框 DOM 与叠加画布，锁定满帧流畅度。
+   * 两层缓存标注画布绘制：
+   * - 无标注时直接短路返回，拖拽选区与滑鼠零 Canvas 开销；
+   * - 已提交的非聚光灯标注（含马赛克/模糊/箭头/文字）缓存在离屏 committedCanvasRef，
+   *   实时绘制 draft、拖拽标注或悬停高亮时仅做一次 GPU drawImage + 单个动态元素绘制。
    */
-  const paintOverlayCanvas = useCallback(
-    (activeSel: Selection | null, activeHover: CaptureWindowRect | null) => {
-      const canvas = overlayCanvasRef.current
-      if (!canvas || !session) return
-      const dpr = window.devicePixelRatio || 1
-      const vw = window.innerWidth
-      const vh = window.innerHeight
-      if (canvas.width !== Math.round(vw * dpr) || canvas.height !== Math.round(vh * dpr)) {
-        canvas.width = Math.round(vw * dpr)
-        canvas.height = Math.round(vh * dpr)
+  const paintAnnotationCanvas = useCallback(() => {
+    const canvas = overlayCanvasRef.current
+    if (!canvas || !sessionRef.current) return
+    const activeSel = selectionRef.current
+    const anns = annotationsRef.current
+    const activeDraft = draftRef.current
+    const movingAnn = movingAnnotationRef.current
+    const hasArea = Boolean(activeSel && (activeSel.w > 2 || activeSel.h > 2))
+    const hasAnything = hasArea && (anns.length > 0 || activeDraft !== null || movingAnn !== null)
+
+    if (!hasAnything) {
+      if (overlayHasContentRef.current) {
+        let ctx = overlayCtxRef.current
+        if (!ctx) {
+          ctx = canvas.getContext('2d')
+          overlayCtxRef.current = ctx
+        }
+        if (ctx) {
+          ctx.setTransform(1, 0, 0, 1, 0, 0)
+          ctx.clearRect(0, 0, canvas.width, canvas.height)
+        }
+        overlayHasContentRef.current = false
       }
-      const ctx = canvas.getContext('2d')
-      if (!ctx) return
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-      ctx.clearRect(0, 0, vw, vh)
+      return
+    }
 
-      const hasArea = Boolean(activeSel && (activeSel.w > 2 || activeSel.h > 2))
-      const activeRect: Selection | null = hasArea && activeSel
-        ? activeSel
-        : activeHover
-          ? { x: activeHover.x, y: activeHover.y, w: activeHover.width, h: activeHover.height }
-          : null
-      if (!activeRect) return
+    if (!activeSel) return
 
-      const activeRadius = hasArea ? cornerRadius : 10
+    const dpr = window.devicePixelRatio || 1
+    const vw = window.innerWidth
+    const vh = window.innerHeight
+    const targetW = Math.round(vw * dpr)
+    const targetH = Math.round(vh * dpr)
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW
+      canvas.height = targetH
+      overlayCtxRef.current = canvas.getContext('2d')
+      committedDirtyRef.current = true
+    }
+    let ctx = overlayCtxRef.current
+    if (!ctx) {
+      ctx = canvas.getContext('2d')
+      overlayCtxRef.current = ctx
+    }
+    if (!ctx) return
 
-      ctx.save()
-      ctx.fillStyle = 'rgba(9, 13, 24, 0.48)'
-      ctx.fillRect(0, 0, vw, vh)
-      ctx.globalCompositeOperation = 'destination-out'
-      ctx.fillStyle = '#000000'
-      traceRoundedRect(ctx, activeRect.x, activeRect.y, activeRect.w, activeRect.h, activeRadius)
-      ctx.fill()
-      ctx.restore()
+    const src = sourceCanvasRef.current
+    const excludeId = movingAnn ? movingAnn.id : null
 
-      if (!hasArea || !activeSel) return
+    // 检查并按需重建已提交非聚光灯标注的离屏缓存
+    let committedCanvas = committedCanvasRef.current
+    const needsRebuild =
+      committedDirtyRef.current
+      || committedExcludeIdRef.current !== excludeId
+      || !committedCanvas
+      || committedCanvas.width !== targetW
+      || committedCanvas.height !== targetH
 
-      ctx.save()
-      traceRoundedRect(ctx, activeSel.x, activeSel.y, activeSel.w, activeSel.h, cornerRadius)
-      ctx.clip()
-      const list = draft ? [...annotations, draft] : annotations
-      const src = sourceCanvasRef.current
-      drawSpotlights(
-        ctx,
-        list.filter((item) => item.kind === 'spotlight'),
-        activeSel,
-        0,
-        0,
-        1,
-        1,
-      )
-      list
-        .filter((item) => item.kind !== 'spotlight')
-        .forEach((item) => drawSingleAnnotation(ctx, item, src, 0, 0, 1, 1))
-
-      const highlightId = selectedAnnotationId ?? hoveredAnnotationId
-      if (highlightId !== null && !draft) {
-        const targetAnn = annotations.find((item) => item.id === highlightId)
-        if (targetAnn) {
-          const b = getAnnotationBounds(targetAnn, ctx)
-          const activeTheme = document.documentElement.getAttribute('data-app-theme')
-          const accentColor =
-            activeTheme === 'macaron'
-              ? '#141518'
-              : activeTheme === 'tiangong-night'
-                ? '#38f2b8'
-                : activeTheme === 'tiangong-jade'
-                  ? '#059669'
-                  : '#3b6cf5'
-          ctx.save()
-          ctx.strokeStyle = accentColor
-          ctx.lineWidth = 1.25
-          ctx.setLineDash([4, 3])
-          traceRoundedRect(ctx, b.x - 3, b.y - 3, b.w + 6, b.h + 6, 4)
-          ctx.stroke()
-          ctx.restore()
+    if (needsRebuild) {
+      if (!committedCanvas) {
+        committedCanvas = document.createElement('canvas')
+        committedCanvasRef.current = committedCanvas
+      }
+      if (committedCanvas.width !== targetW || committedCanvas.height !== targetH) {
+        committedCanvas.width = targetW
+        committedCanvas.height = targetH
+      }
+      const cCtx = committedCanvas.getContext('2d')
+      if (cCtx) {
+        cCtx.setTransform(1, 0, 0, 1, 0, 0)
+        cCtx.clearRect(0, 0, targetW, targetH)
+        cCtx.setTransform(dpr, 0, 0, dpr, 0, 0)
+        for (let i = 0; i < anns.length; i += 1) {
+          const item = anns[i]
+          if (item.kind === 'spotlight' || item.id === excludeId) continue
+          drawSingleAnnotation(cCtx, item, src, 0, 0, 1, 1)
         }
       }
-      ctx.restore()
-    },
-    [annotations, cornerRadius, draft, hoveredAnnotationId, selectedAnnotationId, session],
-  )
+      committedDirtyRef.current = false
+      committedExcludeIdRef.current = excludeId
+    }
 
-  /* 拖拽/缩放选区时按每帧一次 rAF 直接同步选区框、尺寸角标与遮罩画布，零 React 重渲染 */
-  const scheduleSelectionVisualFlush = useCallback(() => {
-    if (dragRafRef.current !== null) return
-    dragRafRef.current = requestAnimationFrame(() => {
-      dragRafRef.current = null
-      const sel = selectionRef.current
-      if (!sel) return
-      const frameEl = selectionFrameRef.current
-      if (frameEl) {
-        frameEl.style.transform = `translate3d(${sel.x}px, ${sel.y}px, 0)`
-        frameEl.style.width = `${sel.w}px`
-        frameEl.style.height = `${sel.h}px`
+    ctx.setTransform(1, 0, 0, 1, 0, 0)
+    ctx.clearRect(0, 0, targetW, targetH)
+
+    ctx.save()
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    traceRoundedRect(ctx, activeSel.x, activeSel.y, activeSel.w, activeSel.h, cornerRadiusRef.current)
+    ctx.clip()
+
+    // 1) 聚光灯底层（合并 evenodd 路径，绘制极轻）
+    const spotlights: Annotation[] = []
+    for (let i = 0; i < anns.length; i += 1) {
+      const item = anns[i]
+      if (item.kind === 'spotlight' && item.id !== excludeId) spotlights.push(item)
+    }
+    if (activeDraft?.kind === 'spotlight') spotlights.push(activeDraft)
+    if (movingAnn?.kind === 'spotlight') spotlights.push(movingAnn)
+    if (spotlights.length > 0) {
+      drawSpotlights(ctx, spotlights, activeSel, 0, 0, 1, 1)
+    }
+
+    // 2) 一次性 GPU 合成已提交的非聚光灯标注缓存
+    if (committedCanvasRef.current) {
+      ctx.save()
+      ctx.setTransform(1, 0, 0, 1, 0, 0)
+      ctx.drawImage(committedCanvasRef.current, 0, 0)
+      ctx.restore()
+    }
+
+    // 3) 绘制当前正在画的草稿或正在拖动的单个标注
+    if (activeDraft && activeDraft.kind !== 'spotlight') {
+      drawSingleAnnotation(ctx, activeDraft, src, 0, 0, 1, 1)
+    }
+    if (movingAnn && movingAnn.kind !== 'spotlight') {
+      drawSingleAnnotation(ctx, movingAnn, src, 0, 0, 1, 1)
+    }
+
+    // 4) 选中或悬停标注的虚线提示框
+    if (!activeDraft) {
+      const highlightTarget = movingAnn
+        ?? (() => {
+          const highlightId = selectedAnnotationIdRef.current ?? hoveredAnnotationIdRef.current
+          if (highlightId === null) return null
+          return anns.find((item) => item.id === highlightId) ?? null
+        })()
+      if (highlightTarget) {
+        const b = getAnnotationBounds(highlightTarget, ctx)
+        const activeTheme = document.documentElement.getAttribute('data-app-theme')
+        const accentColor =
+          activeTheme === 'macaron'
+            ? '#141518'
+            : activeTheme === 'tiangong-night'
+              ? '#38f2b8'
+              : activeTheme === 'tiangong-jade'
+                ? '#059669'
+                : '#3b6cf5'
+        ctx.save()
+        ctx.strokeStyle = accentColor
+        ctx.lineWidth = 1.25
+        ctx.setLineDash([4, 3])
+        traceRoundedRect(ctx, b.x - 3, b.y - 3, b.w + 6, b.h + 6, 4)
+        ctx.stroke()
+        ctx.restore()
       }
-      const badgeEl = sizeBadgeRef.current
-      if (badgeEl) {
-        const top = sel.y >= 34 ? sel.y - 30 : sel.y + 8
-        const left = clamp(sel.x, 8, Math.max(8, window.innerWidth - 260))
-        badgeEl.style.transform = `translate3d(${left}px, ${top}px, 0)`
-      }
-      if (sizeBadgeDimRef.current) {
-        const img = imageRef.current
-        const scaleX = img && img.naturalWidth > 0 && window.innerWidth > 0 ? img.naturalWidth / window.innerWidth : 1
-        const scaleY = img && img.naturalHeight > 0 && window.innerHeight > 0 ? img.naturalHeight / window.innerHeight : 1
-        const pixelW = Math.max(1, Math.round(sel.w * scaleX))
-        const pixelH = Math.max(1, Math.round(sel.h * scaleY))
-        sizeBadgeDimRef.current.textContent = `${pixelW} × ${pixelH}`
-      }
-      paintOverlayCanvas(sel, null)
-    })
-  }, [paintOverlayCanvas])
+    }
+
+    ctx.restore()
+    overlayHasContentRef.current = true
+  }, [])
 
   useEffect(() => {
-    paintOverlayCanvas(selection, !confirmed && !dragging ? hoverWindow : null)
-  }, [confirmed, dragging, hoverWindow, paintOverlayCanvas, selection])
+    committedDirtyRef.current = true
+  }, [annotations])
+
+  useLayoutEffect(() => {
+    syncSelectionOverlayDom()
+  }, [activeTool, adjustingSelection, captureMode, confirmed, cornerRadius, scrollPhase, selection, session, syncSelectionOverlayDom, videoPhase])
+
+  useEffect(() => {
+    paintAnnotationCanvas()
+  }, [annotations, cornerRadius, paintAnnotationCanvas, selectedAnnotationId, selection, session])
+
+  useEffect(() => {
+    return () => {
+      if (pointerRafRef.current !== null) cancelAnimationFrame(pointerRafRef.current)
+      if (dockDragRafRef.current !== null) cancelAnimationFrame(dockDragRafRef.current)
+    }
+  }, [])
 
   /*
    * 智能贴边定位三岛指令坞（以底边 bottom 锚定）：
@@ -1167,9 +1471,14 @@ export default function CaptureOverlay() {
     const rect = dockWrapRef.current?.getBoundingClientRect()
     if (!rect) return
     dockDragRef.current = {
-      offsetX: event.clientX - rect.left,
-      offsetBottom: rect.bottom - event.clientY,
+      startX: event.clientX,
+      startY: event.clientY,
+      startLeft: dockPos.left,
+      startBottom: dockPos.bottom,
+      dockW: rect.width || 780,
+      dockH: rect.height || 48,
     }
+    dockDragPendingRef.current = { left: dockPos.left, bottom: dockPos.bottom, dx: 0, dy: 0 }
     dockCustomPosRef.current = true
     setDockDragging(true)
     event.currentTarget.setPointerCapture(event.pointerId)
@@ -1179,20 +1488,42 @@ export default function CaptureOverlay() {
     const drag = dockDragRef.current
     if (!drag) return
     event.stopPropagation()
-    const rect = dockWrapRef.current?.getBoundingClientRect()
-    const dockW = rect?.width || 780
-    const dockH = rect?.height || 48
     const vw = window.innerWidth
     const vh = window.innerHeight
-    const left = clamp(event.clientX - drag.offsetX, 8, Math.max(8, vw - dockW - 8))
-    const bottom = clamp(vh - (event.clientY + drag.offsetBottom), 8, Math.max(8, vh - dockH - 8))
-    setDockPos({ left: Math.round(left), bottom: Math.round(bottom) })
+    const rawDx = event.clientX - drag.startX
+    const rawDy = event.clientY - drag.startY
+    const nextLeft = Math.round(clamp(drag.startLeft + rawDx, 8, Math.max(8, vw - drag.dockW - 8)))
+    const nextBottom = Math.round(clamp(drag.startBottom - rawDy, 8, Math.max(8, vh - drag.dockH - 8)))
+    const dx = nextLeft - drag.startLeft
+    const dy = drag.startBottom - nextBottom
+    dockDragPendingRef.current = { left: nextLeft, bottom: nextBottom, dx, dy }
+    if (dockDragRafRef.current === null) {
+      dockDragRafRef.current = requestAnimationFrame(() => {
+        dockDragRafRef.current = null
+        const pending = dockDragPendingRef.current
+        if (pending && dockWrapRef.current) {
+          dockWrapRef.current.style.transform = `translate3d(${pending.dx}px, ${pending.dy}px, 0)`
+        }
+      })
+    }
   }
 
   const onDockPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
     if (!dockDragRef.current) return
     event.stopPropagation()
+    if (dockDragRafRef.current !== null) {
+      cancelAnimationFrame(dockDragRafRef.current)
+      dockDragRafRef.current = null
+    }
+    const finalPos = dockDragPendingRef.current
     dockDragRef.current = null
+    dockDragPendingRef.current = null
+    if (dockWrapRef.current) {
+      dockWrapRef.current.style.transform = ''
+    }
+    if (finalPos) {
+      setDockPos({ left: finalPos.left, bottom: finalPos.bottom })
+    }
     setDockDragging(false)
   }
 
@@ -1683,9 +2014,142 @@ export default function CaptureOverlay() {
       origin: { x: event.clientX, y: event.clientY },
       initial: { ...selectionRef.current },
     }
+    draggingRef.current = true
     setAdjustingSelection(true)
     setDragging(true)
   }
+
+  const flushPointerFrame = useCallback(() => {
+    pointerRafRef.current = null
+    const pending = pendingPointerRef.current
+    if (!pending) return
+    const point = { x: pending.x, y: pending.y }
+    const mode = dragModeRef.current
+    const isConfirmed = confirmedRef.current
+    const isDragging = draggingRef.current
+
+    if (!isConfirmed) {
+      updateMagnifierAt(point.x, point.y)
+      if (!isDragging) {
+        const windows = sessionRef.current?.windows
+        if (windows?.length) {
+          const hit = windows.find(
+            (w) => point.x >= w.x && point.x <= w.x + w.width && point.y >= w.y && point.y <= w.y + w.height,
+          ) ?? null
+          if (hit !== hoverWindowRef.current) {
+            hoverWindowRef.current = hit
+            syncSelectionOverlayDom()
+          }
+        }
+      }
+    } else if (activeToolRef.current === 'eyedropper') {
+      updateMagnifierAt(point.x, point.y)
+    } else if (!isDragging) {
+      const sel = selectionRef.current
+      const anns = annotationsRef.current
+      let hitId: number | null = null
+      if (anns.length > 0 && sel && pointInSelection(point, sel)) {
+        const ctx = overlayCtxRef.current ?? overlayCanvasRef.current?.getContext('2d') ?? null
+        for (let i = anns.length - 1; i >= 0; i -= 1) {
+          if (hitTestAnnotation(point, anns[i], ctx)) {
+            hitId = anns[i].id
+            break
+          }
+        }
+      }
+      if (hitId !== hoveredAnnotationIdRef.current) {
+        hoveredAnnotationIdRef.current = hitId
+        if (selectionFrameRef.current) {
+          const tool = activeToolRef.current
+          selectionFrameRef.current.style.cursor = hitId !== null
+            ? 'move'
+            : tool === 'select'
+              ? 'move'
+              : tool === 'text'
+                ? 'text'
+                : 'crosshair'
+        }
+        paintAnnotationCanvas()
+      }
+    }
+
+    if (!isDragging || !mode) return
+
+    if (mode.kind === 'move-annotation') {
+      const sel = selectionRef.current
+      if (!sel) return
+      const dx = point.x - mode.origin.x
+      const dy = point.y - mode.origin.y
+      if (!mode.moved && Math.hypot(dx, dy) > 2) mode.moved = true
+      const ctx = overlayCtxRef.current ?? overlayCanvasRef.current?.getContext('2d') ?? null
+      movingAnnotationRef.current = translateAnnotation(mode.initial, dx, dy, sel, ctx)
+      paintAnnotationCanvas()
+      return
+    }
+
+    if (mode.kind === 'create') {
+      selectionRef.current = normalizeSelection(mode.origin, point)
+      syncSelectionOverlayDom()
+      return
+    }
+
+    if (mode.kind === 'move') {
+      selectionRef.current = moveSelection(
+        mode.initial,
+        point.x - mode.origin.x,
+        point.y - mode.origin.y,
+        window.innerWidth,
+        window.innerHeight,
+      )
+      syncSelectionOverlayDom()
+      paintAnnotationCanvas()
+      return
+    }
+
+    if (mode.kind === 'resize') {
+      selectionRef.current = resizeSelection(
+        mode.initial,
+        mode.handle,
+        point.x - mode.origin.x,
+        point.y - mode.origin.y,
+        window.innerWidth,
+        window.innerHeight,
+      )
+      syncSelectionOverlayDom()
+      paintAnnotationCanvas()
+      return
+    }
+
+    const activeDraft = draftRef.current
+    const sel = selectionRef.current
+    if (!activeDraft || !sel) return
+    const clamped = clampPointToSelection(point, sel)
+    if (activeDraft.points) {
+      const lastPt = activeDraft.points[activeDraft.points.length - 1]
+      if (!lastPt || Math.hypot(clamped.x - lastPt.x, clamped.y - lastPt.y) >= 1.5) {
+        activeDraft.points.push(clamped)
+        activeDraft.x2 = clamped.x
+        activeDraft.y2 = clamped.y
+        paintAnnotationCanvas()
+      }
+    } else if (activeDraft.kind === 'ellipse' && pending.shiftKey) {
+      const cx = mode.origin.x
+      const cy = mode.origin.y
+      const maxR = Math.max(0, Math.min(cx - sel.x, sel.x + sel.w - cx, cy - sel.y, sel.y + sel.h - cy))
+      const r = Math.min(Math.hypot(clamped.x - cx, clamped.y - cy), maxR)
+      activeDraft.x1 = cx - r
+      activeDraft.y1 = cy - r
+      activeDraft.x2 = cx + r
+      activeDraft.y2 = cy + r
+      paintAnnotationCanvas()
+    } else {
+      activeDraft.x1 = mode.origin.x
+      activeDraft.y1 = mode.origin.y
+      activeDraft.x2 = clamped.x
+      activeDraft.y2 = clamped.y
+      paintAnnotationCanvas()
+    }
+  }, [paintAnnotationCanvas, syncSelectionOverlayDom, updateMagnifierAt])
 
   const onMouseDown = (event: React.MouseEvent) => {
     if (event.button !== 0) return
@@ -1693,10 +2157,8 @@ export default function CaptureOverlay() {
 
     if (!confirmed) {
       dragModeRef.current = { kind: 'create', origin: point }
+      draggingRef.current = true
       selectionRef.current = { x: point.x, y: point.y, w: 0, h: 0 }
-      setSelection(selectionRef.current)
-      setAdjustingSelection(true)
-      setDragging(true)
       return
     }
 
@@ -1705,7 +2167,7 @@ export default function CaptureOverlay() {
 
     // 除取色器外，只要点在已有标注上，就可以直接选中并拖动移动位置（QQ 截图手感）
     if (activeTool !== 'eyedropper' && pointInSelection(point, currentSelection)) {
-      const ctx = overlayCanvasRef.current?.getContext('2d')
+      const ctx = overlayCtxRef.current ?? overlayCanvasRef.current?.getContext('2d') ?? null
       let hitAnn: Annotation | null = null
       for (let i = annotations.length - 1; i >= 0; i -= 1) {
         if (hitTestAnnotation(point, annotations[i], ctx)) {
@@ -1715,14 +2177,25 @@ export default function CaptureOverlay() {
       }
       if (hitAnn) {
         if (textEditor) commitText()
+        const cloned: Annotation = {
+          ...hitAnn,
+          points: hitAnn.points ? hitAnn.points.map((pt) => ({ ...pt })) : undefined,
+        }
         setSelectedAnnotationId(hitAnn.id)
         dragModeRef.current = {
           kind: 'move-annotation',
           id: hitAnn.id,
           origin: point,
-          initial: { ...hitAnn, points: hitAnn.points ? hitAnn.points.map((pt) => ({ ...pt })) : undefined },
+          initial: cloned,
           moved: false,
         }
+        movingAnnotationRef.current = {
+          ...cloned,
+          points: cloned.points ? cloned.points.map((pt) => ({ ...pt })) : undefined,
+        }
+        committedExcludeIdRef.current = hitAnn.id
+        committedDirtyRef.current = true
+        draggingRef.current = true
         setDragging(true)
         return
       }
@@ -1738,6 +2211,7 @@ export default function CaptureOverlay() {
           origin: point,
           initial: { ...currentSelection },
         }
+        draggingRef.current = true
         setAdjustingSelection(true)
         setDragging(true)
       }
@@ -1784,7 +2258,7 @@ export default function CaptureOverlay() {
     }
 
     dragModeRef.current = { kind: 'annotate', origin: point }
-    setDraft({
+    draftRef.current = {
       id: nextAnnotationId.current++,
       kind: activeTool,
       color,
@@ -1797,151 +2271,149 @@ export default function CaptureOverlay() {
       x2: point.x,
       y2: point.y,
       points: activeTool === 'pen' || activeTool === 'highlighter' ? [point] : undefined,
-    })
+    }
+    draggingRef.current = true
     setDragging(true)
   }
 
   const onMouseMove = (event: React.MouseEvent) => {
-    const point = { x: event.clientX, y: event.clientY }
-
-    if (!confirmed) {
-      updateMagnifierAt(point.x, point.y)
-      if (!dragging && session?.windows?.length) {
-        const hit = session.windows.find(
-          (w) => point.x >= w.x && point.x <= w.x + w.width && point.y >= w.y && point.y <= w.y + w.height,
-        ) ?? null
-        setHoverWindow(hit)
-      }
-    } else if (activeTool === 'eyedropper') {
-      updateMagnifierAt(point.x, point.y)
-    } else if (!dragging && selectionRef.current && pointInSelection(point, selectionRef.current)) {
-      const ctx = overlayCanvasRef.current?.getContext('2d')
-      let hitId: number | null = null
-      for (let i = annotations.length - 1; i >= 0; i -= 1) {
-        if (hitTestAnnotation(point, annotations[i], ctx)) {
-          hitId = annotations[i].id
-          break
-        }
-      }
-      setHoveredAnnotationId(hitId)
-    } else if (!dragging) {
-      setHoveredAnnotationId(null)
-    }
-
-    const mode = dragModeRef.current
-    if (!dragging || !mode) return
-
-    if (mode.kind === 'move-annotation') {
-      if (!selectionRef.current) return
-      const dx = point.x - mode.origin.x
-      const dy = point.y - mode.origin.y
-      if (!mode.moved && Math.hypot(dx, dy) > 2) mode.moved = true
-      const ctx = overlayCanvasRef.current?.getContext('2d')
-      const movedAnn = translateAnnotation(mode.initial, dx, dy, selectionRef.current, ctx)
-      setAnnotations((prev) => prev.map((item) => (item.id === mode.id ? movedAnn : item)))
-      return
-    }
-
-    if (mode.kind === 'create') {
-      const next = normalizeSelection(mode.origin, point)
-      selectionRef.current = next
-      // 首帧从无到有需要挂载选区 DOM；之后全程走 rAF 命令式更新，松手再同步 React
-      if (!selection || (selection.w <= 2 && selection.h <= 2)) {
-        setSelection(next)
-      } else {
-        scheduleSelectionVisualFlush()
-      }
-      return
-    }
-    if (mode.kind === 'move') {
-      const next = moveSelection(mode.initial, point.x - mode.origin.x, point.y - mode.origin.y, window.innerWidth, window.innerHeight)
-      selectionRef.current = next
-      scheduleSelectionVisualFlush()
-      return
-    }
-    if (mode.kind === 'resize') {
-      const next = resizeSelection(mode.initial, mode.handle, point.x - mode.origin.x, point.y - mode.origin.y, window.innerWidth, window.innerHeight)
-      selectionRef.current = next
-      scheduleSelectionVisualFlush()
-      return
-    }
-
-    if (!draft || !selectionRef.current) return
-    const sel = selectionRef.current
-    const clamped = clampPointToSelection(point, sel)
-    if (draft.points) {
-      setDraft({ ...draft, points: [...draft.points, clamped], x2: clamped.x, y2: clamped.y })
-    } else if (draft.kind === 'ellipse' && event.shiftKey) {
-      // 按住 Shift 绘制圆时，以按下点为圆心向外扩展正圆，并钳制在选区范围内
-      const cx = mode.origin.x
-      const cy = mode.origin.y
-      const maxR = Math.max(0, Math.min(cx - sel.x, sel.x + sel.w - cx, cy - sel.y, sel.y + sel.h - cy))
-      const r = Math.min(Math.hypot(clamped.x - cx, clamped.y - cy), maxR)
-      setDraft({ ...draft, x1: cx - r, y1: cy - r, x2: cx + r, y2: cy + r })
-    } else {
-      setDraft({ ...draft, x1: mode.origin.x, y1: mode.origin.y, x2: clamped.x, y2: clamped.y })
+    pendingPointerRef.current = { x: event.clientX, y: event.clientY, shiftKey: event.shiftKey }
+    if (pointerRafRef.current === null) {
+      pointerRafRef.current = requestAnimationFrame(flushPointerFrame)
     }
   }
 
   const onMouseUp = (event: React.MouseEvent) => {
     const mode = dragModeRef.current
-    if (!dragging || !mode) return
-    if (dragRafRef.current !== null) {
-      cancelAnimationFrame(dragRafRef.current)
-      dragRafRef.current = null
+    if (!draggingRef.current || !mode) return
+    if (pointerRafRef.current !== null) {
+      cancelAnimationFrame(pointerRafRef.current)
+      pointerRafRef.current = null
     }
-    setDragging(false)
-    setAdjustingSelection(false)
+    pendingPointerRef.current = null
+    draggingRef.current = false
     dragModeRef.current = null
+    const endPoint = { x: event.clientX, y: event.clientY }
 
     if (mode.kind === 'create') {
-      const dragDist = Math.hypot(event.clientX - mode.origin.x, event.clientY - mode.origin.y)
-      if (dragDist < 8 && hoverWindow) {
+      const dragDist = Math.hypot(endPoint.x - mode.origin.x, endPoint.y - mode.origin.y)
+      const hover = hoverWindowRef.current
+      if (dragDist < 8 && hover) {
         const snapped: Selection = {
-          x: hoverWindow.x,
-          y: hoverWindow.y,
-          w: hoverWindow.width,
-          h: hoverWindow.height,
+          x: hover.x,
+          y: hover.y,
+          w: hover.width,
+          h: hover.height,
         }
         selectionRef.current = snapped
+        hoverWindowRef.current = null
         setSelection(snapped)
-        setHoverWindow(null)
         setConfirmed(true)
         hideMagnifier()
         return
       }
-      if (selectionRef.current && isValidSelection(selectionRef.current)) {
-        setSelection({ ...selectionRef.current })
-        setHoverWindow(null)
+      const finalSel = normalizeSelection(mode.origin, endPoint)
+      if (isValidSelection(finalSel)) {
+        selectionRef.current = finalSel
+        hoverWindowRef.current = null
+        setSelection(finalSel)
         setConfirmed(true)
         hideMagnifier()
       } else {
-        setSelection(null)
         selectionRef.current = null
+        setSelection(null)
+        syncSelectionOverlayDom()
       }
       return
     }
-    if (mode.kind === 'move' || mode.kind === 'resize') {
-      if (selectionRef.current) setSelection({ ...selectionRef.current })
+
+    setDragging(false)
+    setAdjustingSelection(false)
+
+    if (mode.kind === 'move') {
+      const finalSel = moveSelection(
+        mode.initial,
+        endPoint.x - mode.origin.x,
+        endPoint.y - mode.origin.y,
+        window.innerWidth,
+        window.innerHeight,
+      )
+      selectionRef.current = finalSel
+      setSelection(finalSel)
+      return
+    }
+
+    if (mode.kind === 'resize') {
+      const finalSel = resizeSelection(
+        mode.initial,
+        mode.handle,
+        endPoint.x - mode.origin.x,
+        endPoint.y - mode.origin.y,
+        window.innerWidth,
+        window.innerHeight,
+      )
+      selectionRef.current = finalSel
+      setSelection(finalSel)
       return
     }
 
     if (mode.kind === 'move-annotation') {
-      if (mode.moved) {
+      const sel = selectionRef.current
+      const dx = endPoint.x - mode.origin.x
+      const dy = endPoint.y - mode.origin.y
+      if (!mode.moved && Math.hypot(dx, dy) > 2) mode.moved = true
+      const ctx = overlayCtxRef.current ?? overlayCanvasRef.current?.getContext('2d') ?? null
+      const finalAnn = sel ? translateAnnotation(mode.initial, dx, dy, sel, ctx) : movingAnnotationRef.current
+      movingAnnotationRef.current = null
+      committedExcludeIdRef.current = null
+      committedDirtyRef.current = true
+      if (mode.moved && finalAnn) {
         // 把移动前的快照压入撤销栈，保证移动操作可撤销/重做
-        const beforeMove = annotations.map((item) => (item.id === mode.id ? mode.initial : item))
+        const beforeMove = annotationsRef.current
         setUndoStack((current) => [...current, beforeMove])
+        setAnnotations(beforeMove.map((item) => (item.id === mode.id ? finalAnn : item)))
         setRedoStack([])
+      } else {
+        paintAnnotationCanvas()
       }
       return
     }
 
-    if (draft) {
-      const valid = draft.points
-        ? draft.points.length > 2
-        : Math.hypot(draft.x2 - draft.x1, draft.y2 - draft.y1) > 4
-      if (valid) pushAnnotations([...annotations, draft])
-      setDraft(null)
+    const activeDraft = draftRef.current
+    draftRef.current = null
+    if (activeDraft && selectionRef.current) {
+      const sel = selectionRef.current
+      const clamped = clampPointToSelection(endPoint, sel)
+      if (activeDraft.points) {
+        const lastPt = activeDraft.points[activeDraft.points.length - 1]
+        if (!lastPt || Math.hypot(clamped.x - lastPt.x, clamped.y - lastPt.y) >= 0.5) {
+          activeDraft.points.push(clamped)
+        }
+        activeDraft.x2 = clamped.x
+        activeDraft.y2 = clamped.y
+      } else if (activeDraft.kind === 'ellipse' && event.shiftKey) {
+        const cx = mode.origin.x
+        const cy = mode.origin.y
+        const maxR = Math.max(0, Math.min(cx - sel.x, sel.x + sel.w - cx, cy - sel.y, sel.y + sel.h - cy))
+        const r = Math.min(Math.hypot(clamped.x - cx, clamped.y - cy), maxR)
+        activeDraft.x1 = cx - r
+        activeDraft.y1 = cy - r
+        activeDraft.x2 = cx + r
+        activeDraft.y2 = cy + r
+      } else {
+        activeDraft.x1 = mode.origin.x
+        activeDraft.y1 = mode.origin.y
+        activeDraft.x2 = clamped.x
+        activeDraft.y2 = clamped.y
+      }
+      const valid = activeDraft.points
+        ? activeDraft.points.length > 2
+        : Math.hypot(activeDraft.x2 - activeDraft.x1, activeDraft.y2 - activeDraft.y1) > 4
+      if (valid) {
+        pushAnnotations([...annotationsRef.current, activeDraft])
+      } else {
+        paintAnnotationCanvas()
+      }
     }
   }
 
@@ -2241,15 +2713,19 @@ export default function CaptureOverlay() {
   const resetSelection = () => {
     setConfirmed(false)
     setSelection(null)
-    setHoverWindow(null)
+    hoverWindowRef.current = null
+    hoveredAnnotationIdRef.current = null
+    draftRef.current = null
+    movingAnnotationRef.current = null
+    draggingRef.current = false
     selectionRef.current = null
     dragModeRef.current = null
+    committedExcludeIdRef.current = null
+    committedDirtyRef.current = true
     setAnnotations([])
     setSelectedAnnotationId(null)
-    setHoveredAnnotationId(null)
     setUndoStack([])
     setRedoStack([])
-    setDraft(null)
     setTextEditor(null)
     setTextDraft('')
     setStepCounter(1)
@@ -2270,6 +2746,12 @@ export default function CaptureOverlay() {
     setOcrTranslateError('')
     dockCustomPosRef.current = false
     dockDragRef.current = null
+    dockDragPendingRef.current = null
+    if (dockDragRafRef.current !== null) {
+      cancelAnimationFrame(dockDragRafRef.current)
+      dockDragRafRef.current = null
+    }
+    if (dockWrapRef.current) dockWrapRef.current.style.transform = ''
     setDockDragging(false)
   }
 
@@ -2350,7 +2832,7 @@ export default function CaptureOverlay() {
         event.preventDefault()
         pushAnnotations(annotations.filter((item) => item.id !== selectedAnnotationId))
         setSelectedAnnotationId(null)
-        setHoveredAnnotationId(null)
+        hoveredAnnotationIdRef.current = null
         return
       }
       if (event.key === 'Enter' && confirmed) {
@@ -2455,29 +2937,7 @@ export default function CaptureOverlay() {
 
   const hasSelectionArea = Boolean(selection && (selection.w > 2 || selection.h > 2))
   const canAdjustSelection = confirmed && activeTool === 'select'
-  const snapPreview = !confirmed && !dragging ? hoverWindow : null
-  const displayRect: Selection | null = hasSelectionArea && selection
-    ? selection
-    : snapPreview
-      ? { x: snapPreview.x, y: snapPreview.y, w: snapPreview.width, h: snapPreview.height }
-      : null
-
-  const sizeBadge = (() => {
-    if (!displayRect) return null
-    const img = imageRef.current
-    const scaleX = img && img.naturalWidth > 0 && window.innerWidth > 0 ? img.naturalWidth / window.innerWidth : 1
-    const scaleY = img && img.naturalHeight > 0 && window.innerHeight > 0 ? img.naturalHeight / window.innerHeight : 1
-    const pixelW = Math.max(1, Math.round(displayRect.w * scaleX))
-    const pixelH = Math.max(1, Math.round(displayRect.h * scaleY))
-    const top = displayRect.y >= 34 ? displayRect.y - 30 : displayRect.y + 8
-    const left = clamp(displayRect.x, 8, Math.max(8, window.innerWidth - 260))
-    return {
-      dim: `${pixelW} × ${pixelH}`,
-      windowTitle: snapPreview?.title || '',
-      left,
-      top,
-    }
-  })()
+  const displayRect: Selection | null = hasSelectionArea && selection ? selection : null
 
   const resizeHandles: Array<{ id: ResizeHandle; style: CSSProperties }> = selection
     ? [
@@ -2495,13 +2955,11 @@ export default function CaptureOverlay() {
   const strokeSizeIdx = Math.max(0, STROKE_WIDTHS.indexOf(strokeWidth as (typeof STROKE_WIDTHS)[number]))
   const currentTagText = ocrStatus !== 'idle' ? 'OCR' : t(TOOL_DRAWER_LABEL_KEYS[activeTool])
   const rootCursor = !confirmed ? 'cursor-crosshair' : activeTool === 'eyedropper' ? 'cursor-crosshair' : 'cursor-default'
-  const insideCursor = hoveredAnnotationId !== null
+  const insideCursor = canAdjustSelection
     ? 'cursor-move'
-    : canAdjustSelection
-      ? 'cursor-move'
-      : activeTool === 'text'
-        ? 'cursor-text'
-        : 'cursor-crosshair'
+    : activeTool === 'text'
+      ? 'cursor-text'
+      : 'cursor-crosshair'
 
   const isScrollCapturing = captureMode === 'scroll' && scrollPhase === 'capturing'
   const isVideoLive = captureMode === 'video' && (videoPhase === 'countdown' || videoPhase === 'recording' || videoPhase === 'paused')
@@ -2541,40 +2999,42 @@ export default function CaptureOverlay() {
         className={`pointer-events-none absolute inset-0 h-full w-full object-fill ${isLivePassthrough ? 'opacity-0' : ''}`}
       />
 
-      {/* 叠加画布：圆角镂空暗化遮罩 + 选区内的全部标注（长截图与录屏采集中隐藏，露出底层真实画面） */}
+      {/* 轻量矢量暗化遮罩：与 5K 标注画布解耦，悬停吸附与拖拽选区均零像素重绘 */}
+      <svg
+        aria-hidden="true"
+        className={`pointer-events-none absolute inset-0 h-full w-full ${isLivePassthrough ? 'opacity-0' : ''}`}
+      >
+        <path ref={dimMaskPathRef} fill="rgba(9, 13, 24, 0.48)" fillRule="evenodd" />
+      </svg>
+
+      {/* 标注画布：仅负责选区内的标注绘制，无标注时零重绘开销 */}
       <canvas
         ref={overlayCanvasRef}
         className={`pointer-events-none absolute inset-0 h-full w-full ${isLivePassthrough ? 'opacity-0' : ''}`}
       />
 
-      {/* 选区高亮边框（长截图与录屏采集中外扩 2px 绘制，避免边框被录进画面） */}
-      {displayRect && !(captureMode === 'scroll' && scrollPhase === 'preview') && (
-        <div
-          ref={selectionFrameRef}
-          className={`absolute left-0 top-0 z-20 will-change-transform ${
-            isVideoLive
-              ? `pointer-events-none cap-rec-frame ${videoPhase === 'paused' || videoPhase === 'countdown' ? 'is-paused' : ''}`
-              : isScrollCapturing
-                ? 'pointer-events-none border-2 border-[var(--cap-accent)]'
-                : snapPreview
-                  ? 'cap-snap-frame pointer-events-none border-2 border-[var(--cap-accent)]'
-                  : `border-[1.5px] border-[var(--cap-accent)] ${insideCursor}`
-          }`}
-          style={{
-            transform: isLivePassthrough
-              ? `translate3d(${displayRect.x - 2}px, ${displayRect.y - 2}px, 0)`
-              : `translate3d(${displayRect.x}px, ${displayRect.y}px, 0)`,
-            width: isLivePassthrough ? displayRect.w + 4 : displayRect.w,
-            height: isLivePassthrough ? displayRect.h + 4 : displayRect.h,
-            borderRadius: isLivePassthrough ? 4 : snapPreview ? 10 : cornerRadius,
-            boxShadow: isVideoLive
-              ? undefined
-              : confirmed && shadowSize > 0 && captureMode === 'region'
-                ? `0 ${Math.round(shadowSize * 0.42)}px ${Math.round(shadowSize * 1.45)}px rgba(8, 12, 24, ${Math.min(0.62, 0.16 + shadowSize * 0.01)}), 0 0 0 1px rgba(255, 255, 255, 0.55)`
-                : '0 0 0 1px rgba(255, 255, 255, 0.55)',
-          }}
-        />
-      )}
+      {/* 选区高亮边框（常驻挂载并由 rAF 命令式更新坐标，避免窗口吸附/拖拽时 React 反复挂载） */}
+      <div
+        ref={selectionFrameRef}
+        className={`absolute left-0 top-0 z-20 will-change-transform ${
+          isVideoLive
+            ? `pointer-events-none cap-rec-frame ${videoPhase === 'paused' || videoPhase === 'countdown' ? 'is-paused' : ''}`
+            : isScrollCapturing
+              ? 'pointer-events-none border-[var(--cap-accent)]'
+              : !confirmed
+                ? 'cap-snap-frame pointer-events-none border-[var(--cap-accent)]'
+                : `border-[var(--cap-accent)] ${insideCursor}`
+        }`}
+        style={{
+          display: 'none',
+          borderStyle: 'solid',
+          boxShadow: isVideoLive
+            ? undefined
+            : confirmed && shadowSize > 0 && captureMode === 'region'
+              ? `0 ${Math.round(shadowSize * 0.42)}px ${Math.round(shadowSize * 1.45)}px rgba(8, 12, 24, ${Math.min(0.62, 0.16 + shadowSize * 0.01)}), 0 0 0 1px rgba(255, 255, 255, 0.55)`
+              : '0 0 0 1px rgba(255, 255, 255, 0.55)',
+        }}
+      />
 
       {/* 录制选区右上角内部聚合胶囊（清晰度 + 格式 · FPS）：高对比底色，系统抓帧隐身不入画 */}
       {isVideoLive && displayRect && (
@@ -2620,26 +3080,24 @@ export default function CaptureOverlay() {
         />
       ))}
 
-      {/* 选区左上角尺寸、窗口吸附名与圆角/阴影角标 */}
-      {sizeBadge && !isModeBusy && (
-        <div
-          ref={sizeBadgeRef}
-          className="cap-badge left-0 top-0 z-30 will-change-transform"
-          style={{ transform: `translate3d(${sizeBadge.left}px, ${sizeBadge.top}px, 0)` }}
-        >
-          <span ref={sizeBadgeDimRef}>{sizeBadge.dim}</span>
-          {confirmed && captureMode === 'region' && (
-            <span className="cap-badge-style">
-              {t('selection.styleBadge', { radius: cornerRadius, shadow: shadowSize })}
-            </span>
-          )}
-          {sizeBadge.windowTitle && (
-            <span className="max-w-[220px] truncate font-sans font-normal opacity-80">
-              {t('selection.windowClickHint', { title: sizeBadge.windowTitle })}
-            </span>
-          )}
-        </div>
-      )}
+      {/* 选区左上角尺寸、窗口吸附名与圆角/阴影角标（常驻挂载并由 rAF 命令式更新，零 React 重渲染） */}
+      <div
+        ref={sizeBadgeRef}
+        className="cap-badge left-0 top-0 z-30 will-change-transform"
+        style={{ display: 'none' }}
+      >
+        <span ref={sizeBadgeDimRef} />
+        {confirmed && captureMode === 'region' && (
+          <span className="cap-badge-style">
+            {t('selection.styleBadge', { radius: cornerRadius, shadow: shadowSize })}
+          </span>
+        )}
+        <span
+          ref={sizeBadgeTitleRef}
+          className="max-w-[220px] truncate font-sans font-normal opacity-80"
+          style={{ display: 'none' }}
+        />
+      </div>
 
       {/* 光学点阵 OCR 扫描舞台（识别出一行/一块立刻在原图对应位置点亮并可复制） */}
       {confirmed && selection && ocrStatus !== 'idle' && (
@@ -2883,7 +3341,7 @@ export default function CaptureOverlay() {
       {captureMode === 'video' && confirmed && !adjustingSelection && (
         <div
           ref={dockWrapRef}
-          className="fixed z-50 max-w-[calc(100vw-16px)]"
+          className={`fixed z-50 max-w-[calc(100vw-16px)] ${dockDragging ? 'cap-dock-dragging will-change-transform' : ''}`}
           style={{ left: dockPos.left, bottom: dockPos.bottom }}
           onMouseEnter={() => {
             if (videoPhase === 'countdown' || videoPhase === 'recording' || videoPhase === 'paused') {
@@ -3141,7 +3599,7 @@ export default function CaptureOverlay() {
       {captureMode === 'scroll' && confirmed && !adjustingSelection && scrollPhase !== 'preview' && (
         <div
           ref={dockWrapRef}
-          className="fixed z-50 max-w-[calc(100vw-16px)]"
+          className={`fixed z-50 max-w-[calc(100vw-16px)] ${dockDragging ? 'cap-dock-dragging will-change-transform' : ''}`}
           style={{ left: dockPos.left, bottom: dockPos.bottom }}
           onMouseEnter={() => {
             if (scrollPhase === 'capturing') getCaptureBridge().setMouseThrough(false)
@@ -3354,7 +3812,7 @@ export default function CaptureOverlay() {
       {captureMode === 'region' && confirmed && !adjustingSelection && (
         <div
           ref={dockWrapRef}
-          className={`fixed z-40 max-w-[calc(100vw-16px)] ${dragging ? 'pointer-events-none' : ''}`}
+          className={`fixed z-40 max-w-[calc(100vw-16px)] ${dragging ? 'pointer-events-none' : ''} ${dockDragging ? 'cap-dock-dragging will-change-transform' : ''}`}
           style={{ left: dockPos.left, bottom: dockPos.bottom }}
           onPointerDown={onDockPointerDown}
           onPointerMove={onDockPointerMove}
